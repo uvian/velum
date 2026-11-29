@@ -132,7 +132,7 @@ app(App\Support\Setting::class)->save([
               'expired_at' => time() + 86400 * 30,
               'token' => bin2hex(random_bytes(16))])->save();
 \$s = App\Models\Server::firstOrNew(['id' => $NODE_ID]);
-\$s->fill(['type' => 'vless', 'name' => 'e2e-vless-tcp', 'group_ids' => [1], 'host' => '127.0.0.1',
+\$s->fill(['type' => 'vless', 'name' => 'e2e-vless-tcp', 'group_ids' => ['1'], 'host' => '127.0.0.1',
           'port' => '$PORT_NODE', 'server_port' => $PORT_NODE, 'show' => 1, 'enabled' => 1, 'rate' => 1,
           'protocol_settings' => ['tls' => 0, 'network' => 'tcp', 'flow' => null,
                                   'encryption' => ['enabled' => false, 'decryption' => null]]])->save();
@@ -351,7 +351,7 @@ require __DIR__.'/vendor/autoload.php';
 \$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
 \$s = App\Models\Server::firstOrNew(['id' => 2]);
 // DB 形状：reality_settings 里是面板 snake_case 字段，补丁的 realityConfig() 负责归一化。
-\$s->fill(['type' => 'vless', 'name' => 'e2e-vless-reality', 'group_ids' => [1], 'host' => '127.0.0.1',
+\$s->fill(['type' => 'vless', 'name' => 'e2e-vless-reality', 'group_ids' => ['1'], 'host' => '127.0.0.1',
           'port' => $((PORT_NODE+1)), 'server_port' => $((PORT_NODE+1)), 'show' => 1, 'enabled' => 1, 'rate' => 1,
           'protocol_settings' => ['tls' => 2, 'network' => 'tcp', 'flow' => null,
             'encryption' => ['enabled' => false, 'decryption' => null],
@@ -595,10 +595,10 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
   # 11a) 验证零修改原版 Xboard + AccessAudit 插件为 ClashMeta 订阅自动注入 support-x25519mlkem768: true
   UTOK=$(cd "$E2E/panel" && php -r 'require "vendor/autoload.php"; $a=require "bootstrap/app.php"; $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo App\Models\User::find('"$USER_ID"')->token;')
   SUB_YAML=$(curl -sS --max-time 10 -A "clash-verge/v2.2.0" "http://127.0.0.1:$PORT_PANEL/api/v1/client/subscribe?token=$UTOK&flag=clashmeta" || true)
-  if echo "$SUB_YAML" | grep -q "reality-opts:" && echo "$SUB_YAML" | grep -q "support-x25519mlkem768: true"; then
+  if echo "$SUB_YAML" | grep -q "reality-opts" && echo "$SUB_YAML" | grep -q "support-x25519mlkem768: true"; then
     ok "11a AccessAudit 插件零侵入为原版 Xboard ClashMeta 订阅注入 support-x25519mlkem768: true"
   else
-    bad "11a ClashMeta 订阅未注入 support-x25519mlkem768: $(echo "$SUB_YAML" | head -c 300)"
+    bad "11a ClashMeta 订阅未注入 support-x25519mlkem768: $(echo "$SUB_YAML" | grep -A 5 '^proxies:' | head -c 500 || echo "$SUB_YAML" | head -c 300)"
   fi
 
   # 11b) 经 REALITY 节点发一次带违规 Host 头的 HTTP 请求，等 node2 窗口聚合（5s）上报到插件接口

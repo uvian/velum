@@ -2,9 +2,9 @@
 
 namespace Plugin\AccessAudit\Middleware;
 
-use App\Services\Plugin\PluginConfigService;
 use Closure;
 use Illuminate\Http\Request;
+use Plugin\AccessAudit\Services\AuditConfig;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -23,7 +23,7 @@ class InjectClashMlkemMiddleware
         }
 
         $body = $response->getContent();
-        if (!is_string($body) || !str_contains($body, 'reality-opts:')) {
+        if (!is_string($body) || !str_contains($body, 'reality-opts')) {
             return $response;
         }
 
@@ -47,7 +47,7 @@ class InjectClashMlkemMiddleware
         if (!str_contains($path, 'subscribe') && !str_starts_with($path, 's/')) {
             return false;
         }
-        if (!(bool) \Plugin\AccessAudit\Services\AuditConfig::get('inject_clash_mlkem768', true)) {
+        if (!(bool) AuditConfig::get('inject_clash_mlkem768', true)) {
             return false;
         }
         return true;
@@ -64,17 +64,18 @@ class InjectClashMlkemMiddleware
     {
         // 1) 内联 flow 格式（Xboard ClashMeta.php 默认 Yaml::dump($config, 2, ...) 输出）
         $yaml = preg_replace_callback(
-            '/reality-opts:\s*\{([^}]*)\}/',
+            '/([\'"]?reality-opts[\'"]?:\s*)\{([^}]*)\}/',
             static function (array $m): string {
-                $inner = $m[1];
+                $prefix = $m[1];
+                $inner = $m[2];
                 if (preg_match('/support-x25519mlkem768\s*:/', $inner)) {
                     return $m[0];
                 }
                 $trimmed = rtrim($inner);
                 if (trim($trimmed) === '') {
-                    return 'reality-opts: { support-x25519mlkem768: true }';
+                    return $prefix . '{ support-x25519mlkem768: true }';
                 }
-                return 'reality-opts: {' . $trimmed . ', support-x25519mlkem768: true }';
+                return $prefix . '{' . $trimmed . ', support-x25519mlkem768: true }';
             },
             $yaml
         ) ?? $yaml;
