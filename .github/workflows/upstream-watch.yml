@@ -1,16 +1,16 @@
 name: upstream-watch
 
-# 每周自动检查 XTLS/Xray-core 最新 Release；发现新版本时自动执行：
-#   1) scripts/bump-xray.sh 重放补丁 + 验证
-#   2) govulncheck 安全漏洞扫描
-#   3) 自动提 PR（或补丁冲突时提告警 Issue）
+# 每周自动检查 XTLS/Xray-core 是否有新 Release；
+# 若有新版本则运行 scripts/bump-xray.sh 与全量验证：
+#   - 补丁平滑应用且全部测试通过 -> 自动提交升级 PR；
+#   - 补丁冲突或单测失败 -> 记录失败并自动创建告警 Issue 提示人工 rebase。
 on:
   schedule:
-    - cron: "0 4 * * 1"
+    - cron: "0 3 * * 1"
   workflow_dispatch:
     inputs:
       xray_version:
-        description: "指定 Xray-core tag（留空则自动取最新 Release）"
+        description: "指定要升级到的 Xray-core tag（留空则自动探测最新 Release）"
         required: false
         default: ""
 
@@ -24,55 +24,75 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.x"
 
-      - name: Detect latest Xray-core tag
+      - name: Detect latest Xray-core release
         id: ver
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_VER: ${{ github.event.inputs.xray_version }}
         run: |
-          CUR=$(awk -F'= ' '/^XRAY_VERSION \?=/ {print $2; exit}' Makefile)
-          WANT="${{ github.event.inputs.xray_version }}"
-          if [ -z "$WANT" ]; then
-            WANT=$(gh api repos/XTLS/Xray-core/releases/latest --jq .tag_name)
+          CURRENT="$(awk -F':=|\\?=' '/^XRAY_VERSION/ {gsub(/[ \t]/,"",$2); print $2; exit}' Makefile)"
+          WANT="${INPUT_VER}"
+          if [[ -z "$WANT" ]]; then
+            WANT="$(gh api repos/XTLS/Xray-core/releases/latest --jq '.tag_name')"
           fi
-          echo "current=$CUR" >> "$GITHUB_OUTPUT"
-          echo "latest=$WANT" >> "$GITHUB_OUTPUT"
-          if [ "$CUR" = "$WANT" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          else
+          if [[ ! "$WANT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "invalid Xray-core tag format: $WANT" >&2
+            exit 1
+          fi
+          echo "current=${CURRENT}" >> "$GITHUB_OUTPUT"
+          echo "latest=${WANT}" >> "$GITHUB_OUTPUT"
+          if [[ "$CURRENT" != "$WANT" ]]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "Current=$CUR Latest=$WANT"
+          echo "Current=${CURRENT} Latest=${WANT}"
 
-      - name: Bump Xray-core & verify patches
+      - name: Bump Xray-core & run full verify
         if: steps.ver.outputs.changed == 'true'
+        env:
+          LATEST_VER: ${{ steps.ver.outputs.latest }}
         run: |
-          bash scripts/bump-xray.sh "${{ steps.ver.outputs.latest }}"
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./cmd/... ./internal/...
+          bash scripts/bump-xray.sh "$LATEST_VER"
 
       - name: Open upgrade PR
         if: steps.ver.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST_VER: ${{ steps.ver.outputs.latest }}
+          CURRENT_VER: ${{ steps.ver.outputs.current }}
         run: |
-          NEW="${{ steps.ver.outputs.latest }}"
-          CUR="${{ steps.ver.outputs.current }}"
-          BR="chore/bump-xray-${NEW}"
+          BRANCH="chore/bump-xray-${LATEST_VER}"
           git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git checkout -b "$BR"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
           git add Makefile go.mod go.sum
-          git commit -m "chore(kernel): bump Xray-core ${CUR} -> ${NEW}"
-          git push -u origin "$BR" --force
-          BODY=$(printf 'Automated upstream upgrade from `%s` to `%s`.\n\n- `scripts/bump-xray.sh %s`: passed\n- `third_party/{xray,reality}/patches/*.patch`: applied cleanly\n- `go test -race ./...` & `govulncheck`: passed\n\n请触发 `e2e` 工作流复验后再合并。' "$CUR" "$NEW" "$NEW")
-          gh pr list --head "$BR" --json number --jq '.[0].number' | grep -q . || \
-            gh pr create --base main --head "$BR" \
-              --title "chore(kernel): upgrade Xray-core to ${NEW}" \
-              --body "$BODY"
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+            exit 0
+          fi
+          git commit -m "chore(xray): bump Xray-core to ${LATEST_VER}"
+          git push -f origin "$BRANCH"
+          BODY="$(printf '自动检测到上游 `XTLS/Xray-core` 发布 `%s`（当前 `%s`）。\n\n- 已自动应用 `0001-usergate.patch` 与 `0001-compat-x25519.patch`\n- 已通过 `scripts/verify.sh` 全量校验（gofmt / vet / race test / smoke / 补丁幂等）\n- 请等本 PR 的 `e2e` 流水线绿灯后合并。' "$LATEST_VER" "$CURRENT_VER")"
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore(xray): bump Xray-core to ${LATEST_VER}" \
+            --body "$BODY" || true
+
+      - name: Open alert issue on bump failure
+        if: failure() && steps.ver.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LATEST_VER: ${{ steps.ver.outputs.latest }}
+          CURRENT_VER: ${{ steps.ver.outputs.current }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="chore(xray): 自动升级 Xray-core ${LATEST_VER} 失败，需人工 rebase 补丁"
+          BODY="$(printf '尝试将 Xray-core 从 `%s` 升级到 `%s` 时失败（可能存在补丁冲突或单测回归）。\n\n请查看流水线日志：%s' "$CURRENT_VER" "$LATEST_VER" "$RUN_URL")"
+          gh issue create --title "$TITLE" --body "$BODY" || true

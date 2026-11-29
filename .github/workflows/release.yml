@@ -42,10 +42,19 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "xboard-core ${GITHUB_REF_NAME}" \
-            --generate-notes
+          EXTRA_FLAGS=""
+          if [[ "$TAG_NAME" == *"-"* ]]; then
+            EXTRA_FLAGS="--prerelease"
+          fi
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/* --clobber
+          else
+            gh release create "$TAG_NAME" dist/* \
+              --title "xboard-core ${TAG_NAME}" \
+              --generate-notes $EXTRA_FLAGS
+          fi
 
       - name: Set up QEMU
         if: startsWith(github.ref, 'refs/tags/v')
@@ -63,6 +72,17 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Extract Docker metadata
+        id: meta
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
+
       - name: Build & Push Multi-Arch Docker Image (GHCR)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: docker/build-push-action@v6
@@ -71,6 +91,5 @@ jobs:
           target: prebuilt
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/xboard-core:${{ github.ref_name }}
-            ghcr.io/${{ github.repository_owner }}/xboard-core:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

@@ -15,15 +15,15 @@
 set -euo pipefail
 
 REPO="${XBOARD_CORE_REPO:-uvian/xboard-core}"
+REPO_LOWER="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
 BIN_DST="/usr/local/bin/xboard-core"
 BIN_BAK="/usr/local/bin/xboard-core.bak"
 CFG_DIR="/etc/xboard-core"
 LOG_DIR="/var/log/xboard-core"
 SVC_DST="/etc/systemd/system/xboard-core.service"
 DOCKER_DIR="/opt/xboard-core"
-IMAGE="${XBOARD_CORE_IMAGE:-ghcr.io/${REPO}:latest}"
+IMAGE="${XBOARD_CORE_IMAGE:-ghcr.io/${REPO_LOWER}:latest}"
 
-# 默认参数
 ACTION="install"
 MODE=""
 VERSION="latest"
@@ -36,6 +36,8 @@ LEGACY_X25519=""
 AUDIT_ENABLED=""
 LOG_LEVEL="warning"
 NON_INTERACTIVE=0
+SKIP_VERIFY=0
+TMP_DL_DIR=""
 
 C_BOLD=$'\033[1m'
 C_GREEN=$'\033[32m'
@@ -47,6 +49,11 @@ info() { printf '%s==> %s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
 ok()   { printf '%s✓ %s%s\n' "$C_GREEN" "$*" "$C_RESET"; }
 warn() { printf '%s! %s%s\n' "$C_YELLOW" "$*" "$C_RESET"; }
 die()  { printf '%s✗ %s%s\n' "$C_RED" "$*" "$C_RESET" >&2; exit 1; }
+
+cleanup() {
+  [[ -n "${TMP_DL_DIR:-}" && -d "${TMP_DL_DIR:-}" ]] && rm -rf "$TMP_DL_DIR" || true
+}
+trap cleanup EXIT
 
 usage() {
   cat <<EOF
@@ -68,10 +75,15 @@ usage() {
   --machine-id <id>          多节点机器模式时的 Machine ID（默认 1）
   --legacy-x25519 true|false REALITY 过渡兼容开关（默认 false）
   --audit true|false         分用户访问审计与面板上报（默认 true）
-  --log-level <level>        日志级别（默认 warning）
+  --log-level <level>        日志级别（debug/info/warning/error，默认 warning）
+  --skip-verify              跳过 SHA256SUMS.txt 校验（默认强制校验）
   --yes, -y                  非交互模式（缺失必填项将报错）
   -h, --help                 显示此帮助
 EOF
+}
+
+need_arg() {
+  [[ $# -ge 2 && -n "${2:-}" ]] || die "参数 $1 缺少取值"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -79,20 +91,20 @@ while [[ $# -gt 0 ]]; do
     --upgrade) ACTION="upgrade"; shift ;;
     --rollback) ACTION="rollback"; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
-    --mode) MODE="${2:-}"; shift 2 ;;
-    --version) VERSION="${2:-latest}"; shift 2 ;;
-    --binary) LOCAL_BIN="${2:-}"; shift 2 ;;
-    --api-host) API_HOST="${2:-}"; shift 2 ;;
-    --api-key) API_KEY="${2:-}"; shift 2 ;;
-    --node-id) NODE_ID="${2:-}"; shift 2 ;;
-    --machine-id) MACHINE_ID="${2:-}"; shift 2 ;;
-    --legacy-x25519) LEGACY_X25519="${2:-}"; shift 2 ;;
-    --audit) AUDIT_ENABLED="${2:-}"; shift 2 ;;
-    --log-level) LOG_LEVEL="${2:-warning}"; shift 2 ;;
+    --mode) need_arg "$@"; MODE="$2"; shift 2 ;;
+    --version) need_arg "$@"; VERSION="$2"; shift 2 ;;
+    --binary) need_arg "$@"; LOCAL_BIN="$2"; shift 2 ;;
+    --api-host) need_arg "$@"; API_HOST="$2"; shift 2 ;;
+    --api-key) need_arg "$@"; API_KEY="$2"; shift 2 ;;
+    --node-id) need_arg "$@"; NODE_ID="$2"; shift 2 ;;
+    --machine-id) need_arg "$@"; MACHINE_ID="$2"; shift 2 ;;
+    --legacy-x25519) need_arg "$@"; LEGACY_X25519="$2"; shift 2 ;;
+    --audit) need_arg "$@"; AUDIT_ENABLED="$2"; shift 2 ;;
+    --log-level) need_arg "$@"; LOG_LEVEL="$2"; shift 2 ;;
+    --skip-verify) SKIP_VERIFY=1; shift ;;
     --yes|-y) NON_INTERACTIVE=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
-      # 兼容旧用法：sudo bash scripts/install.sh ./bin/xboard-core
       if [[ -z "$LOCAL_BIN" && -f "$1" ]]; then
         LOCAL_BIN="$1"; MODE="systemd"; shift
       else
@@ -104,21 +116,22 @@ done
 
 [[ "$(id -u)" -eq 0 ]] || die "请使用 root 或 sudo 运行本脚本"
 
-# 支持 curl ... | sudo bash 时仍能从 /dev/tty 交互读取
+has_tty() {
+  (exec </dev/tty) 2>/dev/null
+}
+
 prompt() {
   local text="$1" default="${2:-}" ans=""
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "$NON_INTERACTIVE" -eq 1 ]] || ! has_tty; then
     printf '%s' "$default"
     return
   fi
-  if [[ -r /dev/tty ]]; then
-    if [[ -n "$default" ]]; then
-      printf '%s [%s]: ' "$text" "$default" >/dev/tty
-    else
-      printf '%s: ' "$text" >/dev/tty
-    fi
-    IFS= read -r ans </dev/tty || true
+  if [[ -n "$default" ]]; then
+    printf '%s [%s]: ' "$text" "$default" >/dev/tty
+  else
+    printf '%s: ' "$text" >/dev/tty
   fi
+  IFS= read -r ans </dev/tty || true
   [[ -n "$ans" ]] && printf '%s' "$ans" || printf '%s' "$default"
 }
 
@@ -126,25 +139,39 @@ prompt_yn() {
   local text="$1" default="${2:-n}" ans=""
   local hint="[y/N]"
   [[ "$default" == "y" ]] && hint="[Y/n]"
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "$NON_INTERACTIVE" -eq 1 ]] || ! has_tty; then
     [[ "$default" == "y" ]] && echo "true" || echo "false"
     return
   fi
-  if [[ -r /dev/tty ]]; then
-    printf '%s %s: ' "$text" "$hint" >/dev/tty
-    IFS= read -r ans </dev/tty || true
-  fi
+  printf '%s %s: ' "$text" "$hint" >/dev/tty
+  IFS= read -r ans </dev/tty || true
   ans="${ans:-$default}"
-  case "${ans,,}" in
+  normalize_bool "$ans"
+}
+
+normalize_bool() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
     y|yes|true|1) echo "true" ;;
-    *) echo "false" ;;
+    n|no|false|0) echo "false" ;;
+    *) die "布尔参数无效: $1（请填 true 或 false）" ;;
   esac
 }
 
 yaml_single_quote() {
-  # YAML 单引号内除 ' 本身需写为 '' 外，其余字符（$ # & : 等）均为纯字面量
+  # 兼容 Bash 4.2+：使用变量保存单引号，避免反斜杠被保留
+  local s="$1" q="'"
+  printf "'%s'" "${s//$q/$q$q}"
+}
+
+dotenv_double_quote() {
+  # Docker Compose .env 双引号安全转义：\ -> \\, " -> \", $ -> \$, 去除换行
   local s="$1"
-  printf "'%s'" "${s//\'/\'\'}"
+  s="${s//$'\r'/}"
+  s="${s//$'\n'/}"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//\$/\\\$}"
+  printf '"%s"' "$s"
 }
 
 detect_arch() {
@@ -156,7 +183,7 @@ detect_arch() {
 }
 
 download_release_binary() {
-  local dst="$1" arch base_url bin_name tmpdir
+  local dst="$1" arch base_url bin_name
   arch="$(detect_arch)"
   bin_name="xboard-core-linux-${arch}"
   if [[ "$VERSION" == "latest" ]]; then
@@ -165,26 +192,27 @@ download_release_binary() {
     base_url="https://github.com/${REPO}/releases/download/${VERSION}"
   fi
   command -v curl >/dev/null || die "缺少 curl，请先安装 curl"
-  tmpdir="$(mktemp -d)"
-  trap 'rm -rf "${tmpdir:-}"' RETURN
+  TMP_DL_DIR="$(mktemp -d)"
 
   info "正在下载 ${bin_name} (${VERSION})..."
-  curl -fSL --retry 3 --connect-timeout 15 -o "${tmpdir}/${bin_name}" "${base_url}/${bin_name}" \
+  curl -fSL --retry 3 --connect-timeout 15 -o "${TMP_DL_DIR}/${bin_name}" "${base_url}/${bin_name}" \
     || die "下载失败：${base_url}/${bin_name}（如尚未发布 Release，请先打 tag 或用 --binary 指定本地二进制）"
 
-  if curl -fsSL --retry 2 --connect-timeout 10 -o "${tmpdir}/SHA256SUMS.txt" "${base_url}/SHA256SUMS.txt" 2>/dev/null; then
+  if [[ "$SKIP_VERIFY" -eq 0 ]]; then
+    command -v sha256sum >/dev/null || die "缺少 sha256sum（如确定跳过校验可加 --skip-verify）"
+    curl -fsSL --retry 2 --connect-timeout 10 -o "${TMP_DL_DIR}/SHA256SUMS.txt" "${base_url}/SHA256SUMS.txt" \
+      || die "下载 SHA256SUMS.txt 失败，拒绝安装未校验二进制（如确定跳过可加 --skip-verify）"
     local expected actual
-    expected="$(awk -v f="$bin_name" '$2 == f || $2 == "*"f {print $1; exit}' "${tmpdir}/SHA256SUMS.txt")"
-    if [[ -n "$expected" ]] && command -v sha256sum >/dev/null; then
-      actual="$(sha256sum "${tmpdir}/${bin_name}" | awk '{print $1}')"
-      [[ "$actual" == "$expected" ]] || die "SHA256 校验失败！期望=$expected 实际=$actual"
-      ok "SHA256 校验通过 (${actual:0:12}...)"
-    fi
+    expected="$(awk -v f="$bin_name" '$2 == f || $2 == "*"f {print $1; exit}' "${TMP_DL_DIR}/SHA256SUMS.txt")"
+    [[ -n "$expected" ]] || die "SHA256SUMS.txt 中未找到 ${bin_name} 的校验值"
+    actual="$(sha256sum "${TMP_DL_DIR}/${bin_name}" | awk '{print $1}')"
+    [[ "$actual" == "$expected" ]] || die "SHA256 校验失败！期望=$expected 实际=$actual"
+    ok "SHA256 校验通过 (${actual:0:12}...)"
   else
-    warn "未获取到 SHA256SUMS.txt，跳过校验"
+    warn "已按 --skip-verify 跳过 SHA256 校验"
   fi
 
-  install -m 0755 "${tmpdir}/${bin_name}" "$dst"
+  install -m 0755 "${TMP_DL_DIR}/${bin_name}" "$dst"
 }
 
 write_systemd_unit() {
@@ -216,7 +244,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/log/xboard-core /etc/xboard-core
+LogsDirectory=xboard-core
+ReadWritePaths=/var/log/xboard-core
 LimitNOFILE=1048576
 MemoryMax=1G
 
@@ -233,7 +262,7 @@ do_rollback() {
   cp -a "$BIN_BAK" "$BIN_DST"
   systemctl start xboard-core
   sleep 1
-  systemctl --no-pager status xboard-core | head -n 15
+  systemctl --no-pager -n 10 status xboard-core || true
   ok "回滚完成"
 }
 
@@ -269,11 +298,11 @@ do_upgrade() {
     download_release_binary "${BIN_DST}.new"
   fi
   mv -f "${BIN_DST}.new" "$BIN_DST"
-  write_systemd_unit
+  [[ -f "$SVC_DST" ]] || write_systemd_unit
   systemctl daemon-reload
   systemctl restart xboard-core
   sleep 2
-  systemctl is-active --quiet xboard-core && ok "升级完成，服务运行正常（如需回滚：sudo bash $0 --rollback）" \
+  systemctl is-active --quiet xboard-core && ok "升级完成，服务运行正常（回滚命令：curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo bash -s -- --rollback）" \
     || die "升级后启动失败，请执行 journalctl -u xboard-core -n 40 排查或使用 --rollback 回滚"
 }
 
@@ -284,9 +313,8 @@ write_yaml_config() {
   quoted_key="$(yaml_single_quote "$API_KEY")"
 
   if [[ "$NODE_ID" == *","* ]]; then
-    # 逗号分隔多节点 -> 自动写入机器模式
     local clean_ids
-    clean_ids="$(echo "$NODE_ID" | tr -d ' ')"
+    clean_ids="$(printf '%s' "$NODE_ID" | tr -d ' ')"
     cat > "$cfg_path" <<YAML
 log:
   level: ${LOG_LEVEL}
@@ -358,15 +386,17 @@ audit:
   local_max_mb: 16
 YAML
   fi
-  chown xboard-core:xboard-core "$cfg_path"
-  chmod 0600 "$cfg_path"
+  # root 持有配置，xboard-core 仅组可读（0640），防止被攻破进程自改 config.yaml
+  chown root:xboard-core "$cfg_path"
+  chmod 0640 "$cfg_path"
 }
 
 install_systemd() {
   if ! id -u xboard-core >/dev/null 2>&1; then
     useradd --system --no-create-home --shell /usr/sbin/nologin xboard-core
   fi
-  install -d -m 0750 -o xboard-core -g xboard-core "$CFG_DIR" "$LOG_DIR"
+  install -d -m 0750 -o root -g xboard-core "$CFG_DIR"
+  install -d -m 0750 -o xboard-core -g xboard-core "$LOG_DIR"
 
   if [[ -x "$BIN_DST" ]]; then
     info "备份现有二进制 -> ${BIN_BAK}"
@@ -384,7 +414,7 @@ install_systemd() {
   write_yaml_config
   write_systemd_unit
   systemctl daemon-reload
-  systemctl enable --now xboard-core
+  systemctl enable xboard-core
   systemctl restart xboard-core
 
   sleep 2
@@ -425,16 +455,20 @@ services:
     container_name: xboard-core
     restart: unless-stopped
     network_mode: host
+    security_opt:
+      - no-new-privileges:true
     cap_drop:
       - ALL
     cap_add:
       - NET_BIND_SERVICE
+    mem_limit: 1g
     ulimits:
       nofile:
         soft: 1048576
         hard: 1048576
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       GODEBUG: multipathtcp=0
     volumes:
@@ -447,15 +481,14 @@ services:
       start_period: 10s
 YAML
 
-  # .env 使用单引号包裹密钥，避免 Compose 误展开 $ 符号
   local env_file="${DOCKER_DIR}/.env"
   {
-    printf "XBOARD_API_HOST=%s\n" "$API_HOST"
-    printf "XBOARD_API_KEY='%s'\n" "${API_KEY//\'/\'\\\'\'}"
+    printf "XBOARD_API_HOST=%s\n" "$(dotenv_double_quote "$API_HOST")"
+    printf "XBOARD_API_KEY=%s\n" "$(dotenv_double_quote "$API_KEY")"
     if [[ "$NODE_ID" == *","* ]]; then
       printf "XBOARD_MACHINE_ENABLED=true\n"
       printf "XBOARD_MACHINE_ID=%s\n" "${MACHINE_ID:-1}"
-      printf "XBOARD_NODE_IDS=%s\n" "$(echo "$NODE_ID" | tr -d ' ')"
+      printf "XBOARD_NODE_IDS=%s\n" "$(printf '%s' "$NODE_ID" | tr -d ' ')"
     else
       printf "XBOARD_NODE_ID=%s\n" "$NODE_ID"
     fi
@@ -490,12 +523,12 @@ esac
 info "xboard-core 引导式安装向导（Xray-core v26.11.9 · 适配官方原版 Xboard）"
 
 if [[ -z "$MODE" ]]; then
-  if [[ "$NON_INTERACTIVE" -eq 1 ]]; then
+  if [[ "$NON_INTERACTIVE" -eq 1 ]] || ! has_tty; then
     MODE="systemd"
   else
-    printf '\n请选择部署方式:\n' >/dev/tty 2>/dev/null || true
-    printf '  1) systemd 原生服务（推荐：内存 ~15 MiB，支持 SIGHUP 不断流热切与 10 秒回滚）\n' >/dev/tty 2>/dev/null || true
-    printf '  2) Docker Compose 容器部署（零配置文件 .env 驱动，host 网络模式）\n' >/dev/tty 2>/dev/null || true
+    printf '\n请选择部署方式:\n' >/dev/tty
+    printf '  1) systemd 原生服务（推荐：内存 ~15 MiB，支持 SIGHUP 不断流热切与 10 秒回滚）\n' >/dev/tty
+    printf '  2) Docker Compose 容器部署（零配置文件 .env 驱动，host 网络模式）\n' >/dev/tty
     choice="$(prompt "请输入选项 (1/2)" "1")"
     [[ "$choice" == "2" ]] && MODE="docker" || MODE="systemd"
   fi
@@ -505,25 +538,35 @@ fi
 
 [[ -n "$API_HOST" ]] || API_HOST="$(prompt "1) Xboard 面板地址（如 https://ui.example.com）" "")"
 API_HOST="${API_HOST%/}"
-[[ -n "$API_HOST" ]] || die "面板地址不能为空"
+[[ "$API_HOST" =~ ^https?://[^[:space:]]+$ ]] || die "面板地址格式无效（需以 http:// 或 https:// 开头）"
 
 [[ -n "$API_KEY" ]] || API_KEY="$(prompt "2) Xboard 节点通讯密钥（server_token）" "")"
 [[ -n "$API_KEY" ]] || die "通讯密钥不能为空"
 
 [[ -n "$NODE_ID" ]] || NODE_ID="$(prompt "3) 节点 ID（单个如 40；多节点机器模式填逗号分隔如 40,41）" "")"
-[[ -n "$NODE_ID" ]] || die "节点 ID 不能为空"
+[[ "$(printf '%s' "$NODE_ID" | tr -d ' ')" =~ ^[0-9]+(,[0-9]+)*$ ]] || die "节点 ID 格式无效（需为正整数或逗号分隔整数）"
 
-if [[ "$NODE_ID" == *","* && -z "$MACHINE_ID" ]]; then
-  MACHINE_ID="$(prompt "   检测到多节点，请输入 Machine ID" "1")"
+if [[ "$NODE_ID" == *","* ]]; then
+  [[ -n "$MACHINE_ID" ]] || MACHINE_ID="$(prompt "   检测到多节点，请输入 Machine ID" "1")"
+  [[ "$MACHINE_ID" =~ ^[0-9]+$ ]] || die "Machine ID 必须为正整数"
 fi
 
 if [[ -z "$LEGACY_X25519" ]]; then
   LEGACY_X25519="$(prompt_yn "4) 是否临时开启 REALITY 旧订阅过渡兼容（reality_allow_legacy_x25519）？" "n")"
+else
+  LEGACY_X25519="$(normalize_bool "$LEGACY_X25519")"
 fi
 
 if [[ -z "$AUDIT_ENABLED" ]]; then
   AUDIT_ENABLED="$(prompt_yn "5) 是否开启分用户访问域名审计并上报到面板 AccessAudit 插件？" "y")"
+else
+  AUDIT_ENABLED="$(normalize_bool "$AUDIT_ENABLED")"
 fi
+
+case "$LOG_LEVEL" in
+  debug|info|warning|error) ;;
+  *) die "--log-level 仅支持 debug / info / warning / error" ;;
+esac
 
 echo
 info "配置摘要：mode=${MODE} api_host=${API_HOST} node_id=${NODE_ID} legacy_x25519=${LEGACY_X25519} audit=${AUDIT_ENABLED}"

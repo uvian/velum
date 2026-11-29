@@ -25,7 +25,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/var/log/xboard-core /etc/xboard-core
+LogsDirectory=xboard-core
+ReadWritePaths=/var/log/xboard-core
 LimitNOFILE=1048576
 MemoryMax=1G
 

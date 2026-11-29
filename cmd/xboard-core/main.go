@@ -432,8 +432,12 @@ func (r *runner) loop(ctx context.Context) error {
 			fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
 			_ = r.report(fctx)
 			fcancel()
-			if r.kernel != nil {
-				return r.kernel.Close()
+			r.applyMu.Lock()
+			k := r.kernel
+			r.kernel = nil
+			r.applyMu.Unlock()
+			if k != nil {
+				return k.Close()
 			}
 			return nil
 		case <-tick.C:
@@ -485,10 +489,6 @@ func (r *runner) pullOnce(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("users: %w", err)
 	}
-	if users == nil {
-		// 304：面板说用户没变，沿用本地快照。
-		users = r.users
-	}
 	return r.apply(ctx, node, users, changed)
 }
 
@@ -498,6 +498,10 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 	defer r.applyMu.Unlock()
 	if node == nil {
 		return nil
+	}
+	if users == nil {
+		// 304：面板说用户没变，在 applyMu 保护下沿用最新本地快照。
+		users = r.users
 	}
 	r.applyPanelIntervals(node)
 
@@ -667,6 +671,10 @@ func (r *runner) report(ctx context.Context) error {
 		Version:           version,
 	}
 	if err := r.client.Report(ctx, rep); err != nil {
+		// 上报失败时把已 Drain 的流量加回累加器，避免瞬时网络抖动永久丢计费流量。
+		for uid, td := range rep.Traffic {
+			r.traffic.Add(uid, td[0], td[1])
+		}
 		return err
 	}
 	r.lastAliveUIDs = nextAliveUIDs

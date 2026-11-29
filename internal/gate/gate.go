@@ -51,7 +51,8 @@ func defaultOptions(o Options) Options {
 		o.IdleEvict = 15 * time.Second
 	}
 	if o.ActiveMaxStale <= 0 {
-		o.ActiveMaxStale = 10 * time.Minute
+		// usergate 已通过 defer done() 保证连接 1:1 释放；此处仅作极端兜底，避免长连接（SSH/WS/大下载）满 10 分钟被误驱逐。
+		o.ActiveMaxStale = 24 * time.Hour
 	}
 	if o.RemoteTTL <= 0 {
 		o.RemoteTTL = 90 * time.Second

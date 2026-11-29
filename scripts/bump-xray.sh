@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一键升级 Xray-core 基线版本（同时自动同步配套 xtls/reality 版本、重放补丁并跑全套验证）。
+# 升级 vendored Xray-core 与同步对应版本的 xtls/reality，并跑全量验证。
 # 用法：bash scripts/bump-xray.sh v26.12.1
 set -euo pipefail
 
@@ -13,25 +13,31 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 echo "== 1. 更新 Makefile XRAY_VERSION -> ${NEW_VER}"
-sed -i -E "s|^XRAY_VERSION \?= .*|XRAY_VERSION ?= ${NEW_VER}|" Makefile
+python3 - "$NEW_VER" <<'PY'
+import re, sys
+v = sys.argv[1]
+with open("Makefile", "r", encoding="utf-8") as f:
+    s = f.read()
+s2, n = re.subn(r"^(XRAY_VERSION\s*\?=\s*).*$", r"\g<1>" + v, s, count=1, flags=re.M)
+assert n == 1, "XRAY_VERSION not found in Makefile"
+with open("Makefile", "w", encoding="utf-8") as f:
+    f.write(s2)
+PY
 
-echo "== 2. 清理旧 vendored 树并拉取新上游"
-rm -rf third_party/xray/core third_party/xray/app third_party/xray/go.mod \
-       third_party/reality/tls.go third_party/reality/go.mod
-find third_party/xray -mindepth 1 -maxdepth 1 ! -name patches ! -name README.md -exec rm -rf {} +
+echo "== 2. 重新拉取 Xray-core ${NEW_VER} 与配套 REALITY 并打补丁"
+rm -rf third_party/xray/go.mod third_party/reality/go.mod
+find third_party/xray -mindepth 1 -maxdepth 1 ! -name patches -exec rm -rf {} +
 find third_party/reality -mindepth 1 -maxdepth 1 ! -name patches -exec rm -rf {} +
+make vendor
 
-make vendor XRAY_VERSION="$NEW_VER"
-
-echo "== 3. 同步 go.mod 中的 xtls/reality 版本与依赖"
-REALITY_VER=$(awk '/github\.com\/xtls\/reality / {print $2; exit}' third_party/xray/go.mod)
+REALITY_VER="$(awk '$1 == "github.com/xtls/reality" {print $2; exit}' third_party/xray/go.mod)"
 if [[ -n "$REALITY_VER" ]]; then
-  sed -i -E "s|(github\.com/xtls/reality )[^ ]+|\1${REALITY_VER}|" go.mod
-  echo "  synced github.com/xtls/reality -> ${REALITY_VER}"
+  echo "== 3. 同步 go.mod 中 github.com/xtls/reality -> ${REALITY_VER}（不破坏 replace 指令）"
+  go mod edit -require="github.com/xtls/reality@${REALITY_VER}"
 fi
-go mod tidy
 
-echo "== 4. 运行全套验证（fmt + vet + race test + build + smoke + patch 幂等）"
+echo "== 4. 更新 go.sum 并运行全量验证（verify.sh）"
+go mod tidy
 bash scripts/verify.sh
 
-echo "== 完成：已升级到 Xray-core ${NEW_VER}"
+echo "== 完成：Xray-core 已平滑升级到 ${NEW_VER}（REALITY=${REALITY_VER:-unchanged}）"

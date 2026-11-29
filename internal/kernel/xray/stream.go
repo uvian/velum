@@ -190,7 +190,7 @@ func buildReality(node *panel.NodeConfig) (*conf.REALITYConfig, error) {
 		if atLeast(v, 1, 8, 2) > 0 {
 			msg := fmt.Sprintf("REALITY minClientVer=%s 高于 mihomo 系客户端自报的 1.8.2："+
 				"FlClash / Clash Verge Rev / Nikki 会被静默打回 dest（表现为连上就断，服务端无错误日志）", v)
-			if strictClientVer {
+			if strictClientVer.Load() {
 				return nil, fmt.Errorf("xray: %s；已开启 kernel.strict_client_ver，"+
 					"请在面板里清空或设为 1.0.0", msg)
 			}
@@ -290,26 +290,44 @@ func validateRealityDest(dest string) error {
 	if dest == "" {
 		return fmt.Errorf("xray: REALITY dest 为空")
 	}
-	if strings.HasPrefix(dest, "@") || strings.HasPrefix(dest, "//") {
+	// Xray REALITYConfig.Build 将任意 "/" 或 "@" 开头解析为 unix domain socket
+	if strings.HasPrefix(dest, "@") || strings.HasPrefix(dest, "/") {
 		return fmt.Errorf("xray: REALITY dest %q 是 unix socket 目标；"+
 			"REALITY 必须指向公网 TLS 站点，指向本地 socket 会让节点变成内网探测器", dest)
+	}
+	// Xray 会把纯数字端口（如 "8090"）自动改写为 "localhost:8090"
+	if _, err := strconv.Atoi(dest); err == nil {
+		return fmt.Errorf("xray: REALITY dest %q 不能是纯端口号（会被 Xray 解析为 localhost:%s）", dest, dest)
 	}
 	host := dest
 	if h, _, err := net.SplitHostPort(dest); err == nil {
 		host = h
 	}
-	host = strings.Trim(host, "[]")
+	host = strings.TrimRight(strings.Trim(host, "[]"), ".")
 	if host == "" {
 		return fmt.Errorf("xray: REALITY dest %q 解析不出主机名", dest)
 	}
-	if strings.EqualFold(host, "localhost") {
+	if strings.EqualFold(host, "localhost") || strings.HasSuffix(strings.ToLower(host), ".localhost") {
 		return fmt.Errorf("xray: REALITY dest 不能是 localhost")
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return fmt.Errorf("xray: REALITY dest %s 是私网/本机地址；"+
+		if isNonPublicIP(ip) {
+			return fmt.Errorf("xray: REALITY dest %s 是私网/保留/本机地址；"+
 				"REALITY 必须指向公网 TLS 站点（否则节点会被当作内网探测器使用）", host)
 		}
 	}
 	return nil
+}
+
+func isNonPublicIP(ip net.IP) bool {
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		// 0.0.0.0/8（Linux 路由到回环）与 100.64.0.0/10（CGNAT / 阿里云 IMDS 100.100.100.200）
+		if v4[0] == 0 || (v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127) {
+			return true
+		}
+	}
+	return false
 }

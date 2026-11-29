@@ -33,7 +33,8 @@ func Build(node *panel.NodeConfig, users []panel.UserInfo) (*core.Config, error)
 	if err != nil {
 		return nil, err
 	}
-	outbound, err := buildOutbounds(allowPrivateTargets, custom)
+	allowPrivate := allowPrivateTargets.Load()
+	outbound, err := buildOutbounds(allowPrivate, custom)
 	if err != nil {
 		return nil, err
 	}
@@ -42,13 +43,13 @@ func Build(node *panel.NodeConfig, users []panel.UserInfo) (*core.Config, error)
 		known[ob.Tag] = true
 	}
 	// 路由必须在出站确定之后编译：规则里的 outboundTag 要能对上真实存在的出站。
-	routerCfg, err := buildRouting(node, known, allowPrivateTargets)
+	routerCfg, err := buildRouting(node, known, allowPrivate)
 	if err != nil {
 		return nil, err
 	}
 
 	apps := []*serial.TypedMessage{
-		serial.ToTypedMessage(logConfig(logLevel)),
+		serial.ToTypedMessage(logConfig(currentLogLevel())),
 		serial.ToTypedMessage(&proxyman.InboundConfig{}),
 		serial.ToTypedMessage(&proxyman.OutboundConfig{}),
 		serial.ToTypedMessage(policyConfig()),
@@ -103,7 +104,7 @@ func buildInbound(node *panel.NodeConfig, users []panel.UserInfo) (*core.Inbound
 		Settings:      (*json.RawMessage)(&raw),
 		StreamSetting: stream,
 	}
-	if sniffingEnabled {
+	if sniffingEnabled.Load() {
 		// RouteOnly=true：仅提取 SNI/Host 供路由和访问审计使用，绝不改写实际出站目标 IP。
 		ic.SniffingConfig = &conf.SniffingConfig{
 			Enabled:      true,
@@ -210,9 +211,9 @@ func buildShadowsocks(n *panel.NodeConfig, users []panel.UserInfo) (map[string]a
 // 用显式 CIDR 而不是 "geoip:private"：上游的私网匹配器是代码里的常量，
 // 没有暴露成可引用的 matcher 名字，写名字只会得到 "failed to load IP" 之类的错误。
 var privateTargets = []string{
-	"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+	"0.0.0.0/8", "127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
 	"169.254.0.0/16", "100.64.0.0/10",
-	"::1/128", "fc00::/7", "fe80::/10",
+	"::/128", "::1/128", "fc00::/7", "fe80::/10",
 }
 
 // freedomSettings 返回 freedom 的 settings JSON。

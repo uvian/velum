@@ -282,18 +282,18 @@ async function loadStats() {
   const fu = res.data.top_flagged_users || [];
   document.getElementById('topFlaggedBody').innerHTML = fu.length
     ? fu.map(u => `<tr>
-        <td><span class="clickable" onclick="filterByUser(${u.user_id})">${esc(u.user_email || ('UID #' + u.user_id))}</span> <span class="muted">#${u.user_id}</span></td>
-        <td><span class="badge badge-danger">${u.flagged_records}</span></td>
-        <td>${u.flagged_hits}</td>
+        <td><span class="clickable" data-filter-uid="${Number(u.user_id) || 0}">${esc(u.user_email || ('UID #' + u.user_id))}</span> <span class="muted">#${Number(u.user_id) || 0}</span></td>
+        <td><span class="badge badge-danger">${Number(u.flagged_records) || 0}</span></td>
+        <td>${Number(u.flagged_hits) || 0}</td>
       </tr>`).join('')
     : '<tr><td colspan="3" class="muted">暂无违规命中记录</td></tr>';
 
   const th = res.data.top_hosts || [];
   document.getElementById('topHostsBody').innerHTML = th.length
     ? th.map(h => `<tr class="${h.is_flagged ? 'flagged' : ''}">
-        <td class="mono"><span class="clickable" onclick="filterByHost('${esc(h.target_host)}')">${esc(h.target_host)}</span></td>
-        <td>${h.user_count}</td>
-        <td>${h.total_hits}</td>
+        <td class="mono"><span class="clickable" data-filter-host="${esc(h.target_host)}">${esc(h.target_host)}</span></td>
+        <td>${Number(h.user_count) || 0}</td>
+        <td>${Number(h.total_hits) || 0}</td>
       </tr>`).join('')
     : '<tr><td colspan="3" class="muted">暂无访问记录</td></tr>';
 }
@@ -308,12 +308,12 @@ async function searchLogs(page) {
   document.getElementById('logsBody').innerHTML = list.length
     ? list.map(r => `<tr class="${r.is_flagged ? 'flagged' : ''}">
         <td class="mono">${fmtTime(r.last_seen_at || r.created_at)}</td>
-        <td><span class="clickable" onclick="filterByUser(${r.user_id})">${esc(r.user_email || ('UID #' + r.user_id))}</span> <span class="muted">#${r.user_id}</span></td>
+        <td><span class="clickable" data-filter-uid="${Number(r.user_id) || 0}">${esc(r.user_email || ('UID #' + r.user_id))}</span> <span class="muted">#${Number(r.user_id) || 0}</span></td>
         <td>${esc(r.node_name || ('Node #' + r.node_id))}</td>
         <td class="mono">${esc(r.src_ip)}</td>
-        <td class="mono"><span class="clickable" onclick="filterByHost('${esc(r.target_host)}')">${esc(r.target_host)}</span>:${r.target_port}</td>
+        <td class="mono"><span class="clickable" data-filter-host="${esc(r.target_host)}">${esc(r.target_host)}</span>:${Number(r.target_port) || 0}</td>
         <td><span class="badge ${r.action === 'block' ? 'badge-warn' : 'badge-ok'}">${esc(r.network)} / ${esc(r.action)}</span></td>
-        <td>${r.hit_count}</td>
+        <td>${Number(r.hit_count) || 0}</td>
         <td>${r.is_flagged ? `<span class="badge badge-danger">违规: ${esc(r.matched_rule)}</span>` : '<span class="muted">正常</span>'}</td>
       </tr>`).join('')
     : '<tr><td colspan="8" class="muted">没有匹配的访问记录</td></tr>';
@@ -333,6 +333,17 @@ function filterByHost(host) {
   searchLogs(1);
 }
 
+// 统一事件委托，杜绝在 onclick 内联 JS 中拼接用户输入引发存储型 XSS
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-filter-uid], [data-filter-host]');
+  if (!el) return;
+  if (el.hasAttribute('data-filter-uid')) {
+    filterByUser(el.getAttribute('data-filter-uid'));
+  } else if (el.hasAttribute('data-filter-host')) {
+    filterByHost(el.getAttribute('data-filter-host'));
+  }
+});
+
 function resetFilters() {
   for (const id of ['fEmail', 'fUid', 'fNode', 'fHost']) document.getElementById(id).value = '';
   document.getElementById('fAction').value = '';
@@ -344,20 +355,25 @@ async function exportCSV() {
   const res = await fetch(API_BASE + '/export?' + buildFilterQuery(0), { headers: authHeader() });
   if (!res.ok) { alert('导出失败: HTTP ' + res.status); return; }
   const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
+  a.href = url;
   a.download = 'access-audit.csv';
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 async function purgeOld() {
-  const days = prompt('请输入要保留的天数（将删除早于该天数的历史审计日志）：', '14');
+  const days = prompt('请输入要保留的天数（将删除早于该天数的历史审计日志，至少 1 天）：', '14');
   if (days === null) return;
+  const n = parseInt(days, 10);
+  if (!Number.isFinite(n) || n < 1) { alert('天数必须为大于等于 1 的整数'); return; }
   const res = await fetch(API_BASE + '/purge', {
     method: 'POST',
-    headers: { ...authHeader(), 'Content-Type': 'application/json' },
-    body: JSON.stringify({ older_than_days: parseInt(days, 10) || 14 })
+    headers: { ...authHeader(), 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify({ older_than_days: n })
   });
+  if (!res.ok) { alert('清理失败: HTTP ' + res.status); return; }
   const data = await res.json();
   alert('已清理 ' + (data?.data?.deleted ?? 0) + ' 条历史记录');
   refreshAll();

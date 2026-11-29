@@ -56,10 +56,10 @@ index cae9735..3a76063 100644
  			if inTag == "" {
 diff --git a/app/usergate/usergate.go b/app/usergate/usergate.go
 new file mode 100644
-index 0000000..68a7a31
+index 0000000..2cc803f
 --- /dev/null
 +++ b/app/usergate/usergate.go
-@@ -0,0 +1,557 @@
+@@ -0,0 +1,570 @@
 +// Package usergate 是节点后端注入「设备数 + 每用户限速 + 访问审计」的唯一挂载点。
 +//
 +// 为什么这样挂：Xboard-Node 用 //go:linkname 劫持 common.typeCreatorRegistry
@@ -437,7 +437,8 @@ index 0000000..68a7a31
 +}
 +
 +// wait 取 n 个字节的配额；先扣减（允许短暂透支，彻底避免 n > burst 死锁），
-+// 再按当前速率分片等待还清债务，直到还清、放开限速或 ctx 取消。
++// 并按“本调用方专属预约债务 rem”分片等待还清，避免高并发下新连接不断压低全局 tokens 造成饥饿/活锁。
++// 每次分片 <= 100ms，保证原地提速/放开（SetRate(0)）与 ctx 取消都在 <= 100ms 内生效。
 +func (b *bucket) wait(ctx context.Context, n int64) error {
 +	if n <= 0 {
 +		return nil
@@ -453,12 +454,14 @@ index 0000000..68a7a31
 +		b.mu.Unlock()
 +		return nil
 +	}
-+	debt := -b.tokens
++	// rem 仅代表当前这一笔预约需要等待还清的字节数，不受后续新到来连接继续透支的影响。
++	rem := -b.tokens
 +	rate := b.rate
++	prev := time.Now()
 +	b.mu.Unlock()
 +
-+	for debt > 0 {
-+		sleep := time.Duration(debt / rate * float64(time.Second))
++	for rem > 0 {
++		sleep := time.Duration(rem / rate * float64(time.Second))
 +		if sleep < time.Millisecond {
 +			sleep = time.Millisecond
 +		}
@@ -473,15 +476,25 @@ index 0000000..68a7a31
 +		case <-t.C:
 +		}
 +
++		now := time.Now()
++		dt := now.Sub(prev).Seconds()
++		prev = now
++
 +		b.mu.Lock()
 +		b.refillLocked()
-+		if b.rate <= 0 || b.tokens >= 0 {
-+			b.mu.Unlock()
++		curRate := b.rate
++		b.mu.Unlock()
++
++		if curRate <= 0 {
 +			return nil
 +		}
-+		debt = -b.tokens
-+		rate = b.rate
-+		b.mu.Unlock()
++		// 取上次与当前速率中的较大值来偿还 rem，确保管理员原地提速后立即加速放行。
++		effRate := rate
++		if curRate > effRate {
++			effRate = curRate
++		}
++		rem -= dt * effRate
++		rate = curRate
 +	}
 +	return nil
 +}
@@ -619,10 +632,10 @@ index 0000000..68a7a31
 +}
 diff --git a/app/usergate/usergate_test.go b/app/usergate/usergate_test.go
 new file mode 100644
-index 0000000..2b0ae08
+index 0000000..b4f82e2
 --- /dev/null
 +++ b/app/usergate/usergate_test.go
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,244 @@
 +package usergate
 +
 +import (
@@ -838,4 +851,32 @@ index 0000000..2b0ae08
 +		t.Fatalf("Interrupt did not forward: rp=%v wp=%v", rp.interrupted, wp.interrupted)
 +	}
 +}
++
++// 多连接并发持续取配额时，较早进入等待的协程绝不能被后来的连接饿死。
++func TestBucketConcurrentNoStarvation(t *testing.T) {
++	b := newBucket(512 * 1024) // 512KB/s
++	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
++	defer cancel()
++
++	var wg sync.WaitGroup
++	errs := make(chan error, 8)
++	for i := 0; i < 8; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 2; j++ {
++				if err := b.wait(ctx, 64*1024); err != nil {
++					errs <- err
++					return
++				}
++			}
++		}()
++	}
++	wg.Wait()
++	close(errs)
++	for err := range errs {
++		t.Fatalf("concurrent wait starved/failed: %v", err)
++	}
++}
++
 +

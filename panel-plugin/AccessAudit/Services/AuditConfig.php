@@ -3,11 +3,13 @@
 namespace Plugin\AccessAudit\Services;
 
 use App\Services\Plugin\PluginConfigService;
+use Illuminate\Support\Facades\Log;
 
 /**
- * 统一读取 AccessAudit 插件配置。
- * Xboard 的 PluginConfigService::getConfig() 返回的是带元信息的数组
- * ['key' => ['type' => ..., 'value' => <实际值>]]，这里统一解包出标量值。
+ * 统一读取 Xboard 插件配置：
+ * Xboard 的 PluginConfigService::getConfig() 返回的是含元数据的结构
+ * `['key' => ['type' => ..., 'value' => <实际值>, ...]]`，
+ * 本类负责安全解包为 `['key' => <实际值>]`，并正确处理布尔字符串（"false" => false）。
  */
 class AuditConfig
 {
@@ -20,10 +22,15 @@ class AuditConfig
             }
             $out = [];
             foreach ($raw as $k => $v) {
-                $out[$k] = (is_array($v) && array_key_exists('value', $v)) ? $v['value'] : $v;
+                if (is_array($v) && array_key_exists('value', $v)) {
+                    $out[$k] = $v['value'];
+                } else {
+                    $out[$k] = $v;
+                }
             }
             return $out;
-        } catch (\Throwable) {
+        } catch (\Throwable $e) {
+            Log::warning('AccessAudit: failed to load plugin config: ' . $e->getMessage());
             return [];
         }
     }
@@ -32,5 +39,31 @@ class AuditConfig
     {
         $all = self::all();
         return array_key_exists($key, $all) ? $all[$key] : $default;
+    }
+
+    /**
+     * 安全解析布尔配置，避免 PHP 中 `(bool) "false" === true` 的陷阱。
+     */
+    public static function getBool(string $key, bool $default = false): bool
+    {
+        $val = self::get($key, $default);
+        return self::toBool($val, $default);
+    }
+
+    public static function toBool(mixed $val, bool $default = false): bool
+    {
+        if (is_bool($val)) {
+            return $val;
+        }
+        if (is_int($val) || is_float($val)) {
+            return $val != 0;
+        }
+        if (is_string($val)) {
+            $parsed = filter_var(trim($val), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+            if ($parsed !== null) {
+                return $parsed;
+            }
+        }
+        return $default;
     }
 }
