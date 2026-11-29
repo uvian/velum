@@ -54,10 +54,32 @@ class InjectClashMlkemMiddleware
     }
 
     /**
-     * 逐行扫描 YAML，向每个尚未包含 support-x25519mlkem768 的 reality-opts 块追加该键。
+     * 兼容两种 Clash/Mihomo YAML 格式，向每个尚未包含 support-x25519mlkem768 的 reality-opts 注入该键：
+     *   1. Symfony Yaml::dump($cfg, 2) 生成的内联 flow 格式：reality-opts: { public-key: ..., short-id: ... }
+     *   2. 标准多行 block 格式：
+     *        reality-opts:
+     *          public-key: ...
      */
     public static function injectIntoClashYaml(string $yaml): string
     {
+        // 1) 内联 flow 格式（Xboard ClashMeta.php 默认 Yaml::dump($config, 2, ...) 输出）
+        $yaml = preg_replace_callback(
+            '/reality-opts:\s*\{([^}]*)\}/',
+            static function (array $m): string {
+                $inner = $m[1];
+                if (preg_match('/support-x25519mlkem768\s*:/', $inner)) {
+                    return $m[0];
+                }
+                $trimmed = rtrim($inner);
+                if (trim($trimmed) === '') {
+                    return 'reality-opts: { support-x25519mlkem768: true }';
+                }
+                return 'reality-opts: {' . $trimmed . ', support-x25519mlkem768: true }';
+            },
+            $yaml
+        ) ?? $yaml;
+
+        // 2) 多行 block 格式
         $eol = str_contains($yaml, "\r\n") ? "\r\n" : "\n";
         $lines = explode($eol, $yaml);
         $count = count($lines);
