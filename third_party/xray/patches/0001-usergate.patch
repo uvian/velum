@@ -1,5 +1,5 @@
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index cae9735..a6ff4b2 100644
+index cae9735..3a76063 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
 @@ -6,6 +6,7 @@ import (
@@ -10,7 +10,7 @@ index cae9735..a6ff4b2 100644
  	"github.com/xtls/xray-core/common"
  	"github.com/xtls/xray-core/common/buf"
  	"github.com/xtls/xray-core/common/errors"
-@@ -284,6 +285,13 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+@@ -284,10 +285,21 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
  
  	sniffingRequest := content.SniffingRequest
  	inbound, outbound := d.getLink(ctx)
@@ -20,11 +20,20 @@ index cae9735..a6ff4b2 100644
 +		usergate.Close(outbound)
 +		return nil, err
 +	}
-+	usergate.Limit(ctx, inbound)
++	done := usergate.Limit(ctx, inbound)
  	if !sniffingRequest.Enabled {
- 		go d.routedDispatch(ctx, outbound, destination)
+-		go d.routedDispatch(ctx, outbound, destination)
++		go func() {
++			defer done()
++			d.routedDispatch(ctx, outbound, destination)
++		}()
  	} else {
-@@ -339,6 +347,12 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+ 		go func() {
++			defer done()
+ 			cReader := &cachedReader{
+ 				reader: outbound.Reader.(*pipe.Reader),
+ 			}
+@@ -339,6 +351,12 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
  		ctx = session.ContextWithContent(ctx, content)
  	}
  	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
@@ -33,11 +42,11 @@ index cae9735..a6ff4b2 100644
 +		usergate.Close(outbound)
 +		return err
 +	}
-+	usergate.Limit(ctx, outbound)
++	defer usergate.Limit(ctx, outbound)()
  	sniffingRequest := content.SniffingRequest
  	if !sniffingRequest.Enabled {
  		d.routedDispatch(ctx, outbound, destination)
-@@ -489,6 +503,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+@@ -489,6 +507,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
  	}
  
  	ob.Tag = handler.Tag()
@@ -47,10 +56,10 @@ index cae9735..a6ff4b2 100644
  			if inTag == "" {
 diff --git a/app/usergate/usergate.go b/app/usergate/usergate.go
 new file mode 100644
-index 0000000..a294b2a
+index 0000000..68a7a31
 --- /dev/null
 +++ b/app/usergate/usergate.go
-@@ -0,0 +1,521 @@
+@@ -0,0 +1,557 @@
 +// Package usergate 是节点后端注入「设备数 + 每用户限速 + 访问审计」的唯一挂载点。
 +//
 +// 为什么这样挂：Xboard-Node 用 //go:linkname 劫持 common.typeCreatorRegistry
@@ -74,6 +83,7 @@ index 0000000..a294b2a
 +	"sync/atomic"
 +	"time"
 +
++	"github.com/xtls/xray-core/common"
 +	"github.com/xtls/xray-core/common/buf"
 +	"github.com/xtls/xray-core/common/errors"
 +	"github.com/xtls/xray-core/common/net"
@@ -216,27 +226,24 @@ index 0000000..a294b2a
 +	})
 +}
 +
-+// Close 关闭链路两端。闸门拒绝后必须调用，否则 getLink 刚建的四条 pipe 会泄漏。
-+//
-+// 注意 buf.Reader / buf.Writer 接口本身没有 Close，只有 pipe 的具体类型有，
-+// 所以这里用可选接口断言——非 pipe 实现（例如 udp 复用链路）静默跳过。
++// Close 关闭链路两端。闸门拒绝后必须调用，否则 getLink 刚建的 pipe 会泄漏。
 +func Close(l *transport.Link) {
 +	if l == nil {
 +		return
 +	}
-+	if c, ok := l.Reader.(interface{ Close() error }); ok {
-+		_ = c.Close()
-+	}
-+	if c, ok := l.Writer.(interface{ Close() error }); ok {
-+		_ = c.Close()
-+	}
++	common.Interrupt(l.Reader)
++	_ = common.Close(l.Reader)
++	common.Interrupt(l.Writer)
++	_ = common.Close(l.Writer)
 +}
 +
 +// Limit 给链路的上下行各套一个令牌桶，并顺带追踪这条连接的生命周期（ActiveConns + ConnTracker）。
-+func Limit(ctx context.Context, link *transport.Link) {
++// 返回的 done 函数保证幂等（sync.Once），调用方可在 DispatchLink/routedDispatch 结束时 defer done()，
++// 防止出站拨号失败、嗅探早退或 XTLS-Vision 零拷贝 splice 绕过读写错误分支时泄漏 activeConns / TrackConn。
++func Limit(ctx context.Context, link *transport.Link) func() {
 +	g := gate()
 +	if g == nil || link == nil {
-+		return
++		return func() {}
 +	}
 +	if ctx == nil {
 +		ctx = context.Background()
@@ -271,6 +278,7 @@ index 0000000..a294b2a
 +	if link.Writer != nil {
 +		link.Writer = &countWriter{writer: link.Writer, flag: flag}
 +	}
++	return flag.done
 +}
 +
 +// ---------------------------------------------------------------- 连接计数
@@ -316,15 +324,26 @@ index 0000000..a294b2a
 +}
 +
 +// ReadMultiBufferTimeout 保留 buf.TimeoutReader 能力（同 rateReader，丢了会 panic）。
++// 注意 buf.ErrReadTimeout 是嗅探/空闲探测的正常非致命超时，不能误判为连接结束。
 +func (r *countReader) ReadMultiBufferTimeout(d time.Duration) (buf.MultiBuffer, error) {
 +	if tr, ok := r.reader.(buf.TimeoutReader); ok {
 +		mb, err := tr.ReadMultiBufferTimeout(d)
-+		if err != nil {
++		if err != nil && err != buf.ErrReadTimeout {
 +			r.flag.done()
 +		}
 +		return mb, err
 +	}
 +	return r.ReadMultiBuffer()
++}
++
++func (r *countReader) Interrupt() {
++	r.flag.done()
++	common.Interrupt(r.reader)
++}
++
++func (r *countReader) Close() error {
++	r.flag.done()
++	return common.Close(r.reader)
 +}
 +
 +type countWriter struct {
@@ -338,6 +357,16 @@ index 0000000..a294b2a
 +		w.flag.done()
 +	}
 +	return err
++}
++
++// Close 转发半关闭（上行 FIN），不提前结束 activeConns，让下行流继续完成。
++func (w *countWriter) Close() error {
++	return common.Close(w.writer)
++}
++
++func (w *countWriter) Interrupt() {
++	w.flag.done()
++	common.Interrupt(w.writer)
 +}
 +
 +// ---------------------------------------------------------------- 令牌桶（支持透支与原地调速）
@@ -536,6 +565,14 @@ index 0000000..a294b2a
 +	return w.writer.WriteMultiBuffer(mb)
 +}
 +
++func (w *rateWriter) Close() error {
++	return common.Close(w.writer)
++}
++
++func (w *rateWriter) Interrupt() {
++	common.Interrupt(w.writer)
++}
++
 +type rateReader struct {
 +	ctx    context.Context
 +	reader buf.Reader
@@ -572,12 +609,20 @@ index 0000000..a294b2a
 +	}
 +	return mb, nil
 +}
++
++func (r *rateReader) Interrupt() {
++	common.Interrupt(r.reader)
++}
++
++func (r *rateReader) Close() error {
++	return common.Close(r.reader)
++}
 diff --git a/app/usergate/usergate_test.go b/app/usergate/usergate_test.go
 new file mode 100644
-index 0000000..0e91fa9
+index 0000000..2b0ae08
 --- /dev/null
 +++ b/app/usergate/usergate_test.go
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,216 @@
 +package usergate
 +
 +import (
@@ -725,3 +770,72 @@ index 0000000..0e91fa9
 +		t.Fatalf("unexpected audit event: %+v", ev)
 +	}
 +}
++
++type closablePipe struct {
++	closed      bool
++	interrupted bool
++}
++
++func (c *closablePipe) ReadMultiBuffer() (buf.MultiBuffer, error) { return nil, io.EOF }
++func (c *closablePipe) ReadMultiBufferTimeout(time.Duration) (buf.MultiBuffer, error) {
++	return nil, buf.ErrReadTimeout
++}
++func (c *closablePipe) WriteMultiBuffer(buf.MultiBuffer) error { return nil }
++func (c *closablePipe) Close() error                           { c.closed = true; return nil }
++func (c *closablePipe) Interrupt()                             { c.interrupted = true }
++
++// 模拟出站拨号失败（未发生任何读写）与普通超时：done() 与 Close/Interrupt 必须正确回收且不误减。
++func TestLimitDeferDoneAndPipeForwarding(t *testing.T) {
++	mg := &mockTrackerGate{rate: 1024 * 1024}
++	Install(mg)
++	defer Install(nil)
++
++	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
++		Tag:    "node-1",
++		Source: net.TCPDestination(net.ParseAddress("10.0.0.2"), 23456),
++		User:   &protocol.MemoryUser{Email: "2.uuid"},
++	})
++	rp, wp := &closablePipe{}, &closablePipe{}
++	link := &transport.Link{Reader: rp, Writer: wp}
++	before := ActiveConns()
++	done := Limit(ctx, link)
++	if ActiveConns() != before+1 {
++		t.Fatalf("want ActiveConns=%d, got %d", before+1, ActiveConns())
++	}
++
++	// 非致命 ReadTimeout 不得提前结束活跃连接追踪
++	if _, err := link.Reader.(buf.TimeoutReader).ReadMultiBufferTimeout(time.Millisecond); err != buf.ErrReadTimeout {
++		t.Fatalf("want ErrReadTimeout, got %v", err)
++	}
++	if ActiveConns() != before+1 || mg.released != 0 {
++		t.Fatalf("ErrReadTimeout prematurely released conn: active=%d released=%d", ActiveConns(), mg.released)
++	}
++
++	// Writer.Close() 必须穿透到下层 pipe（支持半关闭）且不提前释放
++	if c, ok := link.Writer.(interface{ Close() error }); !ok {
++		t.Fatalf("wrapped writer lost Close()")
++	} else if err := c.Close(); err != nil {
++		t.Fatalf("writer Close() err: %v", err)
++	}
++	if !wp.closed {
++		t.Fatalf("writer Close() did not forward to underlying pipe")
++	}
++	if ActiveConns() != before+1 {
++		t.Fatalf("half-close prematurely decremented ActiveConns")
++	}
++
++	// 即使未发生读写错误，defer done() 也能确保 1:1 回收且幂等
++	done()
++	done()
++	if ActiveConns() != before || mg.tracked != 1 || mg.released != 1 {
++		t.Fatalf("done() cleanup mismatch: active=%d tracked=%d released=%d", ActiveConns(), mg.tracked, mg.released)
++	}
++
++	// Interrupt 必须穿透到下层 pipe
++	link.Reader.(interface{ Interrupt() }).Interrupt()
++	link.Writer.(interface{ Interrupt() }).Interrupt()
++	if !rp.interrupted || !wp.interrupted {
++		t.Fatalf("Interrupt did not forward: rp=%v wp=%v", rp.interrupted, wp.interrupted)
++	}
++}
++

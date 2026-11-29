@@ -163,17 +163,46 @@ const API_BASE = '/api/v2/plugin/access-audit/admin';
 let curPage = 1;
 const pageSize = 50;
 
+function extractTokenString(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let v = raw.trim();
+  if (!v) return '';
+  if ((v.startsWith('{') && v.endsWith('}')) || (v.startsWith('"') && v.endsWith('"'))) {
+    try {
+      const parsed = JSON.parse(v);
+      if (typeof parsed === 'string') {
+        v = parsed.trim();
+      } else if (parsed && typeof parsed === 'object') {
+        // Xboard Admin 后台默认以 {"value":"Bearer ...","time":...,"expire":...} 存入 localStorage.XBOARD_ACCESS_TOKEN
+        if (parsed.expire && typeof parsed.expire === 'number' && parsed.expire <= Date.now()) {
+          return '';
+        }
+        const cand = parsed.value ?? parsed.auth_data ?? parsed.authData ?? parsed.access_token ?? parsed.token ?? (parsed.state && (parsed.state.auth_data ?? parsed.state.token));
+        v = typeof cand === 'string' ? cand.trim() : '';
+      }
+    } catch {}
+  }
+  v = v.replace(/^Bearer\s+/i, '').trim();
+  return v.length > 10 ? v : '';
+}
+
 function detectToken() {
-  const keys = ['access_audit_admin_token', 'authorization', 'token', 'access_token', 'auth_data'];
-  for (const k of keys) {
-    let v = localStorage.getItem(k);
-    if (!v) continue;
-    v = v.trim();
-    if (v.startsWith('"') && v.endsWith('"')) {
-      try { v = JSON.parse(v); } catch {}
-    }
-    if (typeof v === 'string' && v.length > 10) {
-      return v.replace(/^Bearer\s+/i, '');
+  // 优先读取手动保存凭据，其次读取 Xboard 后台标准键 XBOARD_ACCESS_TOKEN（不要把用户订阅 token 误当管理员凭据）
+  const keys = [
+    'access_audit_admin_token',
+    'XBOARD_ACCESS_TOKEN',
+    'Xboard_access_token',
+    'xboard_access_token',
+    'auth_data',
+    'authorization',
+    'access_token',
+  ];
+  for (const store of [localStorage, sessionStorage]) {
+    for (const k of keys) {
+      let raw = null;
+      try { raw = store.getItem(k); } catch {}
+      const tok = extractTokenString(raw);
+      if (tok) return tok;
     }
   }
   return '';
