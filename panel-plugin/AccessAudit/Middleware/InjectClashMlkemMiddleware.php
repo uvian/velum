@@ -44,16 +44,11 @@ class InjectClashMlkemMiddleware
             return false;
         }
         $path = trim($request->path(), '/');
-        if (!str_ends_with($path, 'client/subscribe')) {
+        if (!str_contains($path, 'subscribe') && !str_starts_with($path, 's/')) {
             return false;
         }
-        try {
-            $cfg = app(PluginConfigService::class)->getConfig('access_audit');
-            if (array_key_exists('inject_clash_mlkem768', $cfg) && !$cfg['inject_clash_mlkem768']) {
-                return false;
-            }
-        } catch (\Throwable) {
-            // 插件尚未初始化配置时保持默认开启
+        if (!(bool) \Plugin\AccessAudit\Services\AuditConfig::get('inject_clash_mlkem768', true)) {
+            return false;
         }
         return true;
     }

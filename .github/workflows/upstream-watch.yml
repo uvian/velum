@@ -71,13 +71,8 @@ jobs:
           git add Makefile go.mod go.sum
           git commit -m "chore(kernel): bump Xray-core ${CUR} -> ${NEW}"
           git push -u origin "$BR" --force
+          BODY=$(printf 'Automated upstream upgrade from `%s` to `%s`.\n\n- `scripts/bump-xray.sh %s`: passed\n- `third_party/{xray,reality}/patches/*.patch`: applied cleanly\n- `go test -race ./...` & `govulncheck`: passed\n\n请触发 `e2e` 工作流复验后再合并。' "$CUR" "$NEW" "$NEW")
           gh pr list --head "$BR" --json number --jq '.[0].number' | grep -q . || \
             gh pr create --base main --head "$BR" \
               --title "chore(kernel): upgrade Xray-core to ${NEW}" \
-              --body "Automated upstream upgrade from \`${CUR}\` to \`${NEW}\`.
-
-- \`scripts/bump-xray.sh ${NEW}\`: passed
-- \`third_party/{xray,reality}/patches/*.patch\`: applied cleanly
-- \`go test -race ./...\` & \`govulncheck\`: passed
-
-请触发 \`e2e\` 工作流复验后再合并。"
+              --body "$BODY"

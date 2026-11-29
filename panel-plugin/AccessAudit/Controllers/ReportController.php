@@ -132,11 +132,7 @@ class ReportController extends Controller
 
     private function pluginConfig(): array
     {
-        try {
-            return app(PluginConfigService::class)->getConfig('access_audit');
-        } catch (\Throwable) {
-            return [];
-        }
+        return \Plugin\AccessAudit\Services\AuditConfig::all();
     }
 
     private function dispatchTelegramAlerts(array $alerts): void

@@ -61,6 +61,7 @@ jobs:
           grep -aE "PASS|FAIL|SKIP|全部通过|有失败项" "$RUNNER_TEMP/e2e-logs/main.log" | sed 's/\x1b\[[0-9;]*m//g' || true
           echo "=== 面板侧 u/d 与 cache ==="
           grep -aE "面板 u/d|SERVER_VLESS" "$RUNNER_TEMP/e2e-logs/main.log" | sed 's/\x1b\[[0-9;]*m//g' || true
+          sudo chmod -R a+r "$RUNNER_TEMP/xboard-e2e/logs" 2>/dev/null || true
 
       - name: 上传日志
         if: always()

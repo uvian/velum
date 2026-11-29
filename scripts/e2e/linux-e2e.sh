@@ -125,12 +125,12 @@ app(App\Support\Setting::class)->save([
 \$u->fill(['password' => bcrypt('e2e-pass'), 'uuid' => '$UUID', 'transfer_enable' => 1099511627776,
           'device_limit' => 3, 'speed_limit' => 0, 'group_id' => 1, 'banned' => 0, 'is_admin' => 0,
           'expired_at' => time() + 86400 * 30,
-          'token' => Illuminate\Support\Str::random(32)])->save();
+          'token' => bin2hex(random_bytes(16))])->save();
 \$admin = App\Models\User::firstOrNew(['email' => 'admin@e2e.test']);
 \$admin->fill(['password' => bcrypt('admin-pass'), 'uuid' => '11111111-1111-1111-1111-111111111111',
-              'transfer_enable' => 1099511627776, 'group_id' => 1, 'banned' => 0, 'is_admin' => 1,
+              'transfer_enable' => 1099511627776, 'group_id' => 0, 'banned' => 0, 'is_admin' => 1,
               'expired_at' => time() + 86400 * 30,
-              'token' => Illuminate\Support\Str::random(32)])->save();
+              'token' => bin2hex(random_bytes(16))])->save();
 \$s = App\Models\Server::firstOrNew(['id' => $NODE_ID]);
 \$s->fill(['type' => 'vless', 'name' => 'e2e-vless-tcp', 'group_ids' => [1], 'host' => '127.0.0.1',
           'port' => '$PORT_NODE', 'server_port' => $PORT_NODE, 'show' => 1, 'enabled' => 1, 'rate' => 1,
@@ -392,7 +392,7 @@ audit:
   flush_every_sec: 5
   local_file: "$E2E/logs/audit-node2.jsonl"
 YAML
-  ( cd "$E2E/node" && nohup "$E2E/bin/xboard-core" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & echo $! > "$E2E/node/node2.pid" )
+  ( cd "$E2E/node"; "$E2E/bin/xboard-core" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & echo $! > "$E2E/node/node2.pid" )
   for i in $(seq 1 40); do grep -q 'kernel started' "$E2E/logs/node2.log" && break; sleep 0.5; done
   if grep -q 'kernel started' "$E2E/logs/node2.log"; then
     ok "6c REALITY 内核启动（面板下发的 reality_settings 被接受）"

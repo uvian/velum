@@ -22,7 +22,7 @@ class Plugin extends AbstractPlugin
             if (!Schema::hasTable('v2_access_audit_logs')) {
                 return;
             }
-            $days = max(1, (int) $this->getConfig('retention_days', 14));
+            $days = max(1, (int) \Plugin\AccessAudit\Services\AuditConfig::get('retention_days', 14));
             $cutoff = time() - ($days * 86400);
             $deletedTotal = 0;
 

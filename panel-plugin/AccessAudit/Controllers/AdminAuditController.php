@@ -135,12 +135,7 @@ class AdminAuditController extends Controller
 
     public function purge(Request $request): JsonResponse
     {
-        $defaultDays = 14;
-        try {
-            $cfg = app(PluginConfigService::class)->getConfig('access_audit');
-            $defaultDays = max(1, (int) ($cfg['retention_days'] ?? 14));
-        } catch (\Throwable) {
-        }
+        $defaultDays = max(1, (int) \Plugin\AccessAudit\Services\AuditConfig::get('retention_days', 14));
 
         $days = max(0, (int) $request->input('older_than_days', $defaultDays));
         $cutoff = time() - ($days * 86400);
