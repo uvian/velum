@@ -234,7 +234,8 @@ func freedomSettings(allowPrivate bool) string {
 }
 
 func buildOutbounds(allowPrivate bool, custom []*conf.OutboundDetourConfig) ([]*core.OutboundHandlerConfig, error) {
-	// freedom 的 domainStrategy 在 v26 已迁到 sockopt.domainStrategy；写在 freedom 里会告警并被自动迁移。
+	// 使用 AsIs 让 Go net.Dialer（Happy Eyeballs v2）自适应纯 IPv4 / 纯 IPv6 / 双栈宿主机，
+	// 避免 UseIP 在纯 IPv4 VPS 上随机选中 AAAA 记录报 connect: network is unreachable。
 	out := make([]*core.OutboundHandlerConfig, 0, 2+len(custom))
 	for _, spec := range []struct {
 		tag      string
@@ -242,7 +243,7 @@ func buildOutbounds(allowPrivate bool, custom []*conf.OutboundDetourConfig) ([]*
 		settings string
 		sockopt  *conf.SocketConfig
 	}{
-		{tag: outboundTagDirect, protocol: "freedom", settings: freedomSettings(allowPrivate), sockopt: &conf.SocketConfig{DomainStrategy: "UseIP"}},
+		{tag: outboundTagDirect, protocol: "freedom", settings: freedomSettings(allowPrivate), sockopt: &conf.SocketConfig{DomainStrategy: "AsIs"}},
 		{tag: outboundTagBlock, protocol: "blackhole", settings: `{}`},
 	} {
 		raw := json.RawMessage(spec.settings)
