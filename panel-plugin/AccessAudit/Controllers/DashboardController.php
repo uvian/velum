@@ -10,7 +10,7 @@ class DashboardController extends Controller
     public function index(): Response
     {
         return response()
-            ->view('access_audit::dashboard')
+            ->view('AccessAudit::dashboard')
             ->header('X-Frame-Options', 'DENY')
             ->header('X-Content-Type-Options', 'nosniff')
             ->header('Referrer-Policy', 'same-origin');
