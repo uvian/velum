@@ -7,13 +7,24 @@ name: e2e
 # 这样既不需要公网服务器，也绕开了 Windows 本机回环被拦截的问题。
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "scripts/e2e/**"
+      - ".github/workflows/e2e.yml"
+      - "internal/**"
+      - "cmd/**"
+      - "panel-plugin/**"
+      - "third_party/xray/patches/**"
+      - "third_party/reality/patches/**"
   push:
     paths:
       - "scripts/e2e/**"
       - ".github/workflows/e2e.yml"
       - "internal/**"
       - "cmd/**"
+      - "panel-plugin/**"
       - "third_party/xray/patches/**"
+      - "third_party/reality/patches/**"
 
 jobs:
   e2e:

@@ -1,0 +1,49 @@
+{
+    "name": "用户访问审计与 REALITY 兼容增强",
+    "code": "access_audit",
+    "version": "1.0.0",
+    "description": "接收 xboard-core 上报的分用户网站访问日志，支持 MariaDB 索引查询、违规域名标红与告警、定时自动清理，并内置零侵入 ClashMeta 订阅 support-x25519mlkem768 注入。",
+    "author": "xboard-core",
+    "type": "feature",
+    "require": {
+        "xboard": ">=1.0.0"
+    },
+    "config": {
+        "enabled": {
+            "type": "boolean",
+            "default": true,
+            "label": "启用访问审计入库",
+            "description": "关闭后节点上报接口直接返回成功但不再写入数据库"
+        },
+        "retention_days": {
+            "type": "number",
+            "default": 14,
+            "label": "日志保留天数",
+            "description": "每日凌晨定时分批清理超过该天数的历史审计记录，避免 MariaDB 膨胀"
+        },
+        "max_batch_size": {
+            "type": "number",
+            "default": 1000,
+            "label": "单次上报最大条数",
+            "description": "节点单次批量上报允许写入的最大记录数"
+        },
+        "violation_rules": {
+            "type": "text",
+            "default": "",
+            "label": "违规域名规则（每行一条）",
+            "description": "支持精确/后缀匹配（example.com 或 *.example.com）、关键词（keyword:xxx）与正则（regex:^bad\\..+），# 开头为注释"
+        },
+        "alert_telegram": {
+            "type": "boolean",
+            "default": false,
+            "label": "违规命中推送 Telegram",
+            "description": "命中违规规则时通过 Xboard 已配置的 Telegram Bot 向管理员发送告警（同用户同域名 10 分钟内去重）"
+        },
+        "inject_clash_mlkem768": {
+            "type": "boolean",
+            "default": true,
+            "label": "Clash/Mihomo REALITY 订阅自动注入 support-x25519mlkem768",
+            "description": "零修改官方 Xboard 源码，自动为 ClashMeta 订阅中的 REALITY 节点补齐 support-x25519mlkem768: true，让新版 Mihomo 直连 Xray-core v26.9.9+"
+        }
+    }
+}

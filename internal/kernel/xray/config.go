@@ -3,6 +3,7 @@ package xray
 import (
 	"time"
 
+	"github.com/xtls/reality"
 	applog "github.com/xtls/xray-core/app/log"
 	"github.com/xtls/xray-core/app/policy"
 	"github.com/xtls/xray-core/infra/conf"
@@ -76,3 +77,13 @@ var strictClientVer bool
 
 // SetStrictClientVer 由配置决定 minClientVer 越界时是报错还是告警。
 func SetStrictClientVer(v bool) { strictClientVer = v }
+
+// SetRealityAllowLegacyX25519 控制 REALITY 是否允许缺少 X25519MLKEM768 的旧客户端回退独立 X25519。
+func SetRealityAllowLegacyX25519(v bool) { reality.SetAllowLegacyX25519(v) }
+
+// sniffingEnabled 控制入站是否开启 http/tls/quic 域名嗅探（RouteOnly=true）。
+// 开启分用户访问审计时必须打开，以还原用户访问的真实 SNI/Host 域名。
+var sniffingEnabled bool
+
+// SetSniffing 开关入站域名嗅探（RouteOnly=true）。
+func SetSniffing(v bool) { sniffingEnabled = v }

@@ -195,3 +195,11 @@ func mergeUsers(cur, added, deleted, modified []panel.UserInfo) []panel.UserInfo
 // dispatcher 上的，一旦补丁在某次重 vendor 后失效，连接会照常建立、日志也照常安静，
 // 只有这个计数会掉回 0 —— 把它暴露到 /metrics 和面板上报里，故障才有信号。
 func ActiveConns() int64 { return usergate.ActiveConns() }
+
+// UpdateUserRate 原地更新某用户在 xray 侧活跃连接令牌桶的速率（供 Gate.OnRateChange 回调）。
+func UpdateUserRate(tag, email string, bytesPerSec int64) {
+	usergate.UpdateRate(tag, email, bytesPerSec)
+}
+
+// InstallAuditor 注入访问审计采集器到 vendored xray dispatcher。
+func InstallAuditor(a usergate.Auditor) { usergate.InstallAuditor(a) }

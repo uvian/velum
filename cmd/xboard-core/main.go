@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xboard-ng/xboard-core/internal/audit"
 	"github.com/xboard-ng/xboard-core/internal/config"
 	"github.com/xboard-ng/xboard-core/internal/gate"
 	"github.com/xboard-ng/xboard-core/internal/kernel"
@@ -26,9 +27,26 @@ import (
 	"github.com/xboard-ng/xboard-core/internal/panel"
 	"github.com/xboard-ng/xboard-core/internal/sysinfo"
 	"github.com/xboard-ng/xboard-core/internal/traffic"
+	"github.com/xtls/xray-core/app/usergate"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
+
+// auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
+type auditBridge struct{ c *audit.Collector }
+
+func (b auditBridge) Record(ev usergate.AuditEvent) {
+	b.c.Record(audit.Event{
+		Tag:      ev.Tag,
+		Email:    ev.Email,
+		SrcIP:    ev.SrcIP,
+		DestHost: ev.DestHost,
+		DestPort: ev.DestPort,
+		Network:  ev.Network,
+		Action:   ev.OutboundTag,
+		Time:     ev.Time,
+	})
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -41,34 +59,89 @@ func run() error {
 	if hasArg("-smoke") {
 		return smoke()
 	}
-	cfg, err := config.Load(configPath())
+	cfgPath := configPath()
+	cfg, err := config.Load(cfgPath)
 	if err != nil {
 		return err
 	}
-	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level(cfg.Log.Level)})))
-	xray.SetLogLevel(cfg.Log.Level)
-	xray.SetAllowPrivateTargets(cfg.Kernel.AllowPrivateTargets)
-	singbox.SetAllowPrivateTargets(cfg.Kernel.AllowPrivateTargets)
-	xray.SetStrictClientVer(cfg.Kernel.StrictClientVer)
+	applyRuntimeKnobs(cfg)
 
 	// 纵深防御：MPTCP 是 CVE-2026-98432 的触发面。vendored 的 v26.11.9 在
 	// DefaultListener 里已经 SetMultipathTCP(false)，这里再确保运行时层也被兜住。
 	if v, ok := os.LookupEnv("GODEBUG"); !ok || !strings.Contains(v, "multipathtcp=0") {
-		// v26.11.9 的 DefaultListener 已经 SetMultipathTCP(false)，这一层只是纵深防御，
-		// 所以用 Info：默认出现 WARN 会让人以为配置错了（见 docs/STATUS.md §5）。
 		slog.Info("GODEBUG lacks multipathtcp=0; socket-level SetMultipathTCP(false) still applies", "GODEBUG", v)
 	}
 
-	g := gate.New()
+	g := gate.NewWithOptions(gate.Options{
+		IPv6PrefixLen: cfg.Gate.IPv6PrefixLen,
+		IdleGrace:     time.Duration(cfg.Gate.IdleGraceSec) * time.Second,
+		IdleEvict:     time.Duration(cfg.Gate.IdleEvictSec) * time.Second,
+	})
+	defer g.Close()
 	mx := metrics.New()
 	g.OnReject(func(error) { mx.GateRejects.Add(1) })
+	g.OnRateChange(xray.UpdateUserRate)
+
+	aud := audit.New(audit.Config{
+		Enabled:       cfg.Audit.Enabled,
+		ReportToPanel: cfg.Audit.ReportToPanel,
+		ReportPath:    cfg.Audit.ReportPath,
+		FlushInterval: time.Duration(cfg.Audit.FlushEverySec) * time.Second,
+		MaxBatch:      cfg.Audit.MaxBatch,
+		LocalFile:     cfg.Audit.LocalFile,
+		LocalMaxBytes: int64(cfg.Audit.LocalMaxMB) * 1024 * 1024,
+		IPv6PrefixLen: cfg.Gate.IPv6PrefixLen,
+	})
+	if cfg.Audit.Enabled {
+		xray.InstallAuditor(auditBridge{c: aud})
+		slog.Info("access audit enabled",
+			"report_to_panel", cfg.Audit.ReportToPanel,
+			"report_path", cfg.Audit.ReportPath,
+			"flush_every_sec", cfg.Audit.FlushEverySec,
+			"local_file", cfg.Audit.LocalFile)
+	}
+	defer func() {
+		xray.InstallAuditor(nil)
+		aud.Close()
+	}()
+
 	// 机器模式下的 token 是"机器"身份，但面板 V2 每个请求仍要 node_id，
 	// 所以一个机器管 N 个节点 = N 条独立 runner（各自 tag / 计数器 / 内核实例）。
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	sup := &supervisor{cfg: cfg, gate: g, metrics: mx, baseCtx: ctx,
-		runners: map[int]*runner{}, cancels: map[int]context.CancelFunc{}}
+	// 支持 SIGHUP 热重载日志级别与 REALITY 过渡兼容开关（不中断现有连接）。
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-hup:
+				next, err := config.Load(cfgPath)
+				if err != nil {
+					slog.Warn("SIGHUP reload config failed", "err", err)
+					continue
+				}
+				applyRuntimeKnobs(next)
+				slog.Info("SIGHUP runtime config reloaded",
+					"log_level", next.Log.Level,
+					"reality_allow_legacy_x25519", next.Kernel.RealityAllowLegacyX25519)
+			}
+		}
+	}()
+
+	sup := &supervisor{
+		cfg:     cfg,
+		gate:    g,
+		audit:   aud,
+		metrics: mx,
+		baseCtx: ctx,
+		runners: map[int]*runner{},
+		cancels: map[int]context.CancelFunc{},
+	}
 	if cfg.Machine.Enabled {
 		// 面板可能在运行中改"这台机器管哪些节点"（sync.nodes），由 supervisor 增删。
 		sup.reconcile(ctx, cfg.Machine.NodeIDs)
@@ -78,7 +151,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.API.Listen,
-		Handler:           localMux(mx, cfg.API.Metrics),
+		Handler:           localMux(mx, aud, cfg.API.Metrics),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -86,7 +159,11 @@ func run() error {
 			slog.Error("local api", "err", err)
 		}
 	}()
-	defer srv.Shutdown(context.Background())
+	defer func() {
+		sctx, scancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer scancel()
+		_ = srv.Shutdown(sctx)
+	}()
 
 	<-ctx.Done()
 	sup.stopAll()
@@ -94,11 +171,25 @@ func run() error {
 	return nil
 }
 
+func applyRuntimeKnobs(cfg *config.Conf) {
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level(cfg.Log.Level)})))
+	xray.SetLogLevel(cfg.Log.Level)
+	xray.SetAllowPrivateTargets(cfg.Kernel.AllowPrivateTargets)
+	singbox.SetAllowPrivateTargets(cfg.Kernel.AllowPrivateTargets)
+	xray.SetStrictClientVer(cfg.Kernel.StrictClientVer)
+	xray.SetRealityAllowLegacyX25519(cfg.Kernel.RealityAllowLegacyX25519)
+	xray.SetSniffing(cfg.Kernel.Sniffing || cfg.Audit.Enabled)
+	slog.Info("xray reality handshake mode",
+		"allow_legacy_x25519", cfg.Kernel.RealityAllowLegacyX25519,
+		"sniffing", cfg.Kernel.Sniffing || cfg.Audit.Enabled)
+}
+
 // supervisor 管一批 runner 的生命周期。单节点模式只有 key=0 一条；
 // 机器模式每条节点一个 key，面板推 sync.nodes 时在这里增删。
 type supervisor struct {
 	cfg     *config.Conf
 	gate    *gate.Gate
+	audit   *audit.Collector
 	metrics *metrics.Registry
 	baseCtx context.Context
 
@@ -110,6 +201,17 @@ type supervisor struct {
 
 func (s *supervisor) spawn(key int, client *panel.Client) {
 	r := newRunner(s.cfg, client, s.gate, s.metrics)
+	r.audit = s.audit
+	if s.audit != nil && client != nil {
+		reportPath := s.cfg.Audit.ReportPath
+		s.audit.RegisterNode(client.Tag(), client.NodeID(), func(ctx context.Context, recs []audit.Record) error {
+			err := client.ReportAudit(ctx, reportPath, recs)
+			if errors.Is(err, panel.ErrNotFound) {
+				return audit.ErrEndpointNotFound
+			}
+			return err
+		})
+	}
 	if s.cfg.Machine.Enabled {
 		r.onNodes = s.reconcile
 	}
@@ -123,6 +225,11 @@ func (s *supervisor) spawn(key int, client *panel.Client) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer func() {
+			if s.audit != nil && client != nil {
+				s.audit.UnregisterNode(client.Tag())
+			}
+		}()
 		// handshake 可能慢（面板没起、证书不对），放 goroutine 里免得卡住 reconcile。
 		r.handshake(rctx)
 		if err := r.loop(rctx); err != nil && !errors.Is(err, context.Canceled) {
@@ -139,7 +246,7 @@ func (s *supervisor) stop(key int) {
 	delete(s.runners, key)
 	s.mu.Unlock()
 	if cancel != nil {
-		cancel() // loop 退出时会关内核
+		cancel() // loop 退出时会关内核并尽量冲刷最后一拍流量
 	}
 	slog.Info("runner stopped", "node", key)
 }
@@ -208,16 +315,17 @@ func buildRegistry(cfg *config.Conf, g *gate.Gate) *kernel.Registry {
 // newRunner 每个节点一条：独立的内核实例、流量计数器与标签。
 func newRunner(cfg *config.Conf, c *panel.Client, g *gate.Gate, mx *metrics.Registry) *runner {
 	return &runner{
-		cfg:      cfg,
-		client:   c,
-		registry: buildRegistry(cfg, g),
-		gate:     g,
-		traffic:  traffic.NewCollector(),
-		metrics:  mx,
-		since:    time.Now(),
-		pull:     time.Duration(cfg.Node.PullEvery) * time.Second,
-		resched:  make(chan time.Duration, 1),
-		wsUp:     make(chan bool, 1),
+		cfg:           cfg,
+		client:        c,
+		registry:      buildRegistry(cfg, g),
+		gate:          g,
+		traffic:       traffic.NewCollector(),
+		metrics:       mx,
+		since:         time.Now(),
+		pull:          time.Duration(cfg.Node.PullEvery) * time.Second,
+		resched:       make(chan time.Duration, 1),
+		wsUp:          make(chan bool, 1),
+		lastAliveUIDs: make(map[int]struct{}),
 	}
 }
 
@@ -226,6 +334,7 @@ type runner struct {
 	client   *panel.Client
 	registry *kernel.Registry
 	gate     *gate.Gate
+	audit    *audit.Collector
 	traffic  *traffic.Collector
 	metrics  *metrics.Registry
 
@@ -249,6 +358,8 @@ type runner struct {
 	onNodes func(ctx context.Context, ids []int)
 	// gateWarned 保证"sing-box 无闸门"这条警告每个节点只打一次。
 	gateWarned bool
+	// lastAliveUIDs 记录上一拍报过在线设备的 uid；若本拍归零，显式上报 uid: [] 清除面板 Redis 残留。
+	lastAliveUIDs map[int]struct{}
 }
 
 // handshake 问面板要不要走 WS 推送。拿不到就纯轮询，正确性不受影响：
@@ -262,30 +373,37 @@ func (r *runner) handshake(ctx context.Context) {
 	if !h.Websocket.Enabled {
 		return
 	}
-	url := h.Websocket.WSURL
-	if url == "" {
+	rawURL := h.Websocket.WSURL
+	if rawURL == "" {
 		slog.Warn("panel reports ws enabled but ws_url is empty, polling only")
 		return
 	}
 	// 面板只给 ws://host:port/ws，鉴权参数要自己拼：Workerman 侧从 query 取
 	// token + node_id（节点模式）或 token + machine_id（机器模式），否则连上即被 close。
-	r.wsURL = withAuth(url, r.cfg)
-	r.wsInsecure = r.cfg.Node.WSInsecure
-	slog.Info("panel offers websocket push", "ws_url", url)
+	r.wsURL = withAuth(rawURL, r.cfg, r.client.NodeID())
+	if r.cfg.Machine.Enabled {
+		r.wsInsecure = r.cfg.Machine.WSInsecure
+	} else {
+		r.wsInsecure = r.cfg.Node.WSInsecure
+	}
+	slog.Info("panel offers websocket push", "ws_url", rawURL)
 }
 
 // withAuth 把面板要求鉴权参数拼进 ws_url 的 query。
-func withAuth(raw string, cfg *config.Conf) string {
+func withAuth(raw string, cfg *config.Conf, nodeID int) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return raw
 	}
 	q := u.Query()
-	q.Set("token", cfg.Node.APIKey)
 	if cfg.Machine.Enabled {
+		q.Set("token", cfg.Machine.Token)
 		q.Set("machine_id", strconv.Itoa(cfg.Machine.MachineID))
-		q.Set("node_id", strconv.Itoa(cfg.Node.NodeID))
+		if nodeID > 0 {
+			q.Set("node_id", strconv.Itoa(nodeID))
+		}
 	} else {
+		q.Set("token", cfg.Node.APIKey)
 		q.Set("node_id", strconv.Itoa(cfg.Node.NodeID))
 	}
 	u.RawQuery = q.Encode()
@@ -310,6 +428,10 @@ func (r *runner) loop(ctx context.Context) error {
 	for {
 		select {
 		case <-ctx.Done():
+			// 优雅退出：尽量把最后一拍流量与在线清理上报给面板后再关内核。
+			fctx, fcancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = r.report(fctx)
+			fcancel()
 			if r.kernel != nil {
 				return r.kernel.Close()
 			}
@@ -326,7 +448,6 @@ func (r *runner) loop(ctx context.Context) error {
 			slog.Info("pull interval updated by panel", "every", every.String())
 		case up := <-r.wsUp:
 			// 推送在线时把轮询退成兜底（防"事件丢了"）；掉线立刻回到面板配置的节奏。
-			// 注意：上报节奏不跟着退——面板的在线数/流量/负载靠它，退成 5 分钟会被当成节点卡死。
 			every := r.pull
 			if up {
 				every = wsPollFallback
@@ -344,9 +465,6 @@ func (r *runner) loop(ctx context.Context) error {
 }
 
 func reportEvery(pull time.Duration) time.Duration {
-	// 面板 base_config.push_interval 优先；这里只做本地兜底（≥10s 防抖，≤60s 保证
-	// 面板侧 u/d、在线数与负载不会长时间不更新——WS 在线时轮询会退成兜底值，
-	// 但上报节奏不能跟着退，否则面板会认为节点数据停了）。
 	d := pull / 2
 	if d < 10*time.Second {
 		d = 10 * time.Second
@@ -388,8 +506,6 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 	}
 	r.metrics.LastPullOK.Store(time.Now().Unix())
 
-	// 内核实例只取一次：已启动的直接复用，未启动的按协议向 registry 要。
-	// （registry 里每个内核只有一个实例，这里显式区分是为了不依赖那个事实。）
 	k := r.kernel
 	if k == nil {
 		var err error
@@ -409,8 +525,6 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		}
 		r.kernel, r.node, r.users = k, node, users
 		if k.Name() != "xray" && !r.gateWarned {
-			// 设备数/限速挂在 xray 的 dispatcher 上（app/usergate）。sing-box 走子进程，
-			// 没有等价的注入点：这类协议只做协议转换，闸门不生效。说清楚比默默放行好。
 			r.gateWarned = true
 			slog.Warn("该协议由 sing-box 承载：设备数限制与限速在此节点不生效",
 				"protocol", node.Protocol, "kernel", k.Name())
@@ -419,15 +533,12 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		slog.Info("kernel started", "kernel", k.Name(), "protocol", node.Protocol,
 			"tag", node.Tag, "network", node.Network, "port", node.ServerPort, "users", len(users))
 		if len(users) == 0 {
-			// 面板不下发用户时入站照常监听，但任何连接都会因未知 UUID 被拒，
-			// 现场很像"节点起来了却没人能连"——必须喊出来，而不是静默空转。
 			slog.Warn("node has no users from panel; every connection will be rejected",
-				"node", node.Tag, "hint", "check group_ids / transfer_enable / expired_at / banned")
+				"node", node.Tag, "hint", "check group_ids / transfer_enable / expired_at / banned (note: vanilla Xboard requires non-NULL expired_at)")
 		}
 
 	case finger(r.node) != finger(node):
 		r.metrics.Reloads.Add(1)
-		// 同上：闸门先就绪，再切内核。
 		r.gate.SetNodeLimit(node.Tag, nodeUpMbps(node))
 		r.gate.LoadUsers(node.Tag, toGateUsers(users))
 		if err := k.Reload(ctx, node); err != nil {
@@ -441,7 +552,6 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 	default:
 		added, deleted, modified := diff(r.users, users)
 		if len(added)+len(deleted)+len(modified) > 0 {
-			// 先更新闸门再更新内核：新增用户可以立刻接入，被删用户在两次调用之间就被拒。
 			r.gate.UpdateUser(node.Tag, toGateUsers(added), toGateUsers(deleted), toGateUsers(modified))
 			if err := k.UpdateUsers(ctx, added, deleted, modified); err != nil {
 				return err
@@ -454,8 +564,7 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 	return nil
 }
 
-// applyPanelIntervals 采信面板下发的 pull_interval（管理员改面板即可改节点节奏），
-// 下限 15s：面板默认 60，但填 1 会把面板打爆。push_interval 只影响上报，这里跟随。
+// applyPanelIntervals 采信面板下发的 pull_interval（管理员改面板即可改节点节奏），下限 15s。
 func (r *runner) applyPanelIntervals(node *panel.NodeConfig) {
 	if node == nil || node.BaseConfig == nil {
 		return
@@ -477,7 +586,6 @@ func (r *runner) applyPanelIntervals(node *panel.NodeConfig) {
 	}
 }
 
-// toInt 兼容面板把间隔下发成数字或字符串两种写法。
 func toInt(v any) (int, bool) {
 	switch x := v.(type) {
 	case float64:
@@ -492,26 +600,50 @@ func toInt(v any) (int, bool) {
 	}
 }
 
-// report 一次上报带全部四类数据（V2 的 report 就是为此设计的：一个 RTT）。
+// report 一次上报带全部五类数据（V2 的 report 就是为此设计的：一个 RTT）。
 func (r *runner) report(ctx context.Context) error {
-	if r.kernel == nil || r.node == nil {
+	r.applyMu.Lock()
+	k, node, users := r.kernel, r.node, r.users
+	r.applyMu.Unlock()
+	if k == nil || node == nil {
 		return nil
 	}
-	// 先把内核侧的累计计数采成增量，再 Drain 出本拍要上报的量。
-	// 先把内核侧的活动连接数同步出来：metrics 与面板上报共用同一个值。
+
 	r.metrics.ActiveConns.Store(xray.ActiveConns())
-	if s, ok := r.kernel.(kernel.TrafficSampler); ok {
+	if r.audit != nil {
+		r.metrics.AuditSent.Store(r.audit.Sent())
+		r.metrics.AuditDropped.Store(r.audit.Dropped())
+	}
+	if s, ok := k.(kernel.TrafficSampler); ok {
 		for uid, d := range s.SampleTraffic() {
 			r.traffic.Add(uid, d[0], d[1])
 		}
 	}
-	online := r.gate.Online(r.node.Tag)
+
+	online := r.gate.Online(node.Tag)
+	limited := limitedOnly(online, users)
+	alive := aliveMap(limited)
+
+	// 主动清空离线幽灵 IP：若某用户在上一拍有在线设备、本拍在本节点已归零，
+	// 显式上报 uid: [] 让官方 Xboard DeviceStateService::setDevices($uid, $nodeId, [])
+	// 立即清除 Redis 中本节点的残留记录，避免残留满 300s 造成多节点设备数虚高。
+	nextAliveUIDs := make(map[int]struct{}, len(alive))
+	for uid := range alive {
+		nextAliveUIDs[uid] = struct{}{}
+	}
+	for prevUID := range r.lastAliveUIDs {
+		if _, stillOnline := nextAliveUIDs[prevUID]; !stillOnline {
+			if alive == nil {
+				alive = make(map[int][]string)
+			}
+			alive[prevUID] = []string{}
+		}
+	}
+
 	rep := &panel.Report{
 		Traffic: r.traffic.Drain(),
-		// 面板 processAlive 会给每个 uid 写一次 Redis；只报"有设备数限制"的用户即可，
-		// 因为 alivelist（踢人/在线设备面板）只查 device_limit > 0 的人。
-		Alive:  aliveMap(limitedOnly(online, r.users)),
-		Online: onlineCount(online),
+		Alive:   alive,
+		Online:  onlineCount(online),
 	}
 	if l, err := sysinfo.Stat(); err == nil {
 		rep.Status = &panel.LoadStatus{
@@ -519,7 +651,7 @@ func (r *runner) report(ctx context.Context) error {
 			Mem:          panel.Usage{Total: l.MemTotal, Used: l.MemUsed},
 			Swap:         panel.Usage{Total: l.SwapTotal, Used: l.SwapUsed},
 			Disk:         panel.Usage{Total: l.DiskTotal, Used: l.DiskUsed},
-			KernelStatus: r.kernel != nil,
+			KernelStatus: k != nil,
 		}
 	} else {
 		slog.Warn("sysinfo unavailable; status will be skipped", "err", err)
@@ -528,40 +660,75 @@ func (r *runner) report(ctx context.Context) error {
 		Uptime:            int64(time.Since(r.since).Seconds()),
 		Goroutines:        runtime.NumGoroutine(),
 		ActiveConnections: int(r.metrics.ActiveConns.Load()),
-		TotalUsers:        len(r.users),
-		ActiveUsers:       len(rep.Alive),
-		KernelStatus:      r.kernel != nil,
-		Kernel:            r.kernel.Name(),
+		TotalUsers:        len(users),
+		ActiveUsers:       len(nextAliveUIDs),
+		KernelStatus:      k != nil,
+		Kernel:            k.Name(),
 		Version:           version,
 	}
-	return r.client.Report(ctx, rep)
-}
-
-// smoke 是 CI 里的「配置能装配出来吗」检查，不需要面板、不需要网络。
-func smoke() error {
-	node := &panel.NodeConfig{
-		Protocol:   "vless",
-		ListenIP:   "127.0.0.1",
-		ServerPort: 8443,
-		Network:    "tcp",
-		TLS:        panel.SecurityNone,
-		Decryption: "none",
-		Tag:        "smoke",
+	if err := r.client.Report(ctx, rep); err != nil {
+		return err
 	}
-	users := []panel.UserInfo{{ID: 1, UUID: "11111111-2222-3333-4444-555555555555"}}
-	cfg, err := xray.Build(node, users)
-	if err != nil {
-		return fmt.Errorf("smoke: build vless/tcp: %w", err)
-	}
-	b, err := json.Marshal(cfg)
-	if err != nil {
-		return fmt.Errorf("smoke: marshal: %w", err)
-	}
-	fmt.Printf("smoke ok: vless/tcp inbound=%d app=%d bytes=%d\n", len(cfg.Inbound), len(cfg.App), len(b))
+	r.lastAliveUIDs = nextAliveUIDs
 	return nil
 }
 
-func localMux(m *metrics.Registry, withMetrics bool) *http.ServeMux {
+// smoke 是 CI 里的「配置能装配出来吗」多协议矩阵检查，不需要面板、不需要网络。
+func smoke() error {
+	// 32 字节标准 base64url 测试私钥（仅冒烟使用）
+	const dummyKey = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	users := []panel.UserInfo{{ID: 1, UUID: "11111111-2222-3333-4444-555555555555"}}
+	cases := []struct {
+		name string
+		node *panel.NodeConfig
+	}{
+		{
+			name: "vless/tcp/none",
+			node: &panel.NodeConfig{Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 8443, Network: "tcp", TLS: panel.SecurityNone, Decryption: "none", Tag: "smoke-vless-tcp"},
+		},
+		{
+			name: "vless/tcp/reality+vision",
+			node: &panel.NodeConfig{
+				Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 8444, Network: "tcp",
+				Flow: "xtls-rprx-vision", TLS: panel.SecurityReality, Tag: "smoke-vless-reality",
+				TLSSettings: json.RawMessage(`{"server_name":"www.microsoft.com","server_port":443,"private_key":"` + dummyKey + `","short_id":"0123abcd"}`),
+			},
+		},
+		{
+			name: "vless/xhttp/reality",
+			node: &panel.NodeConfig{
+				Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 8445, Network: "xhttp",
+				NetworkSettings: json.RawMessage(`{"path":"/x","mode":"auto"}`),
+				TLS:             panel.SecurityReality, Tag: "smoke-vless-xhttp-reality",
+				TLSSettings: json.RawMessage(`{"server_name":"www.microsoft.com","server_port":443,"private_key":"` + dummyKey + `","short_id":"0123abcd"}`),
+			},
+		},
+		{
+			name: "trojan/tcp/reality",
+			node: &panel.NodeConfig{
+				Protocol: "trojan", ListenIP: "127.0.0.1", ServerPort: 8446, Network: "tcp",
+				TLS: panel.SecurityReality, Tag: "smoke-trojan-reality",
+				TLSSettings: json.RawMessage(`{"server_name":"www.microsoft.com","server_port":443,"private_key":"` + dummyKey + `","short_id":"0123abcd"}`),
+			},
+		},
+	}
+
+	xray.SetSniffing(true)
+	for _, tc := range cases {
+		cfg, err := xray.Build(tc.node, users)
+		if err != nil {
+			return fmt.Errorf("smoke %s: %w", tc.name, err)
+		}
+		b, err := json.Marshal(cfg)
+		if err != nil {
+			return fmt.Errorf("smoke %s marshal: %w", tc.name, err)
+		}
+		fmt.Printf("smoke ok: %s inbound=%d app=%d bytes=%d\n", tc.name, len(cfg.Inbound), len(cfg.App), len(b))
+	}
+	return nil
+}
+
+func localMux(m *metrics.Registry, aud *audit.Collector, withMetrics bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -569,6 +736,9 @@ func localMux(m *metrics.Registry, withMetrics bool) *http.ServeMux {
 	})
 	if withMetrics {
 		mux.Handle("/metrics", m.Handler())
+	}
+	if aud != nil {
+		mux.Handle("/audit/recent", aud.Handler())
 	}
 	return mux
 }
@@ -589,9 +759,10 @@ func nodeUpMbps(n *panel.NodeConfig) int {
 }
 
 // limitedOnly 过滤出「面板设置了 device_limit」的用户，减少 alive 上报的写放大。
+// 注意返回新切片，绝不能原地覆写 online（后续 onlineCount 仍需使用完整 online）。
 func limitedOnly(online []gate.Online, users []panel.UserInfo) []gate.Online {
 	if len(online) == 0 {
-		return online
+		return nil
 	}
 	limited := make(map[int]struct{}, len(users))
 	for _, u := range users {
@@ -602,7 +773,7 @@ func limitedOnly(online []gate.Online, users []panel.UserInfo) []gate.Online {
 	if len(limited) == 0 {
 		return nil
 	}
-	out := online[:0]
+	out := make([]gate.Online, 0, len(online))
 	for _, o := range online {
 		if _, ok := limited[o.UID]; ok {
 			out = append(out, o)
@@ -638,15 +809,11 @@ func finger(n *panel.NodeConfig) string {
 	if n == nil {
 		return ""
 	}
-	raw := ""
-	if len(n.NetworkSettings) > 0 {
-		raw = string(n.NetworkSettings)
-	}
-	tls := ""
-	if len(n.TLSSettings) > 0 {
-		tls = string(n.TLSSettings)
-	}
-	return fmt.Sprintf("%s|%s|%d|%d|%s|%d|%s|%s|%s", n.Tag, n.Protocol, n.TLS, n.ServerPort, n.Network, n.UpMbps, n.Flow, tls, raw)
+	routesJSON, _ := json.Marshal(n.Routes)
+	return fmt.Sprintf("%s|%s|%d|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s",
+		n.Tag, n.Protocol, n.TLS, n.ServerPort, n.Network, n.UpMbps, n.Flow, n.Decryption,
+		string(n.TLSSettings), string(n.NetworkSettings), string(routesJSON),
+		string(n.CustomRoutes), string(n.CustomOutbounds))
 }
 
 func diff(old, new []panel.UserInfo) (added, deleted, modified []panel.UserInfo) {
@@ -677,7 +844,24 @@ func sameUsers(a, b []panel.UserInfo) bool {
 }
 
 func configPath() string {
-	for _, a := range os.Args[1:] {
+	args := os.Args[1:]
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "-c" || a == "-config" || a == "--config" {
+			if i+1 < len(args) {
+				return args[i+1]
+			}
+			continue
+		}
+		if strings.HasPrefix(a, "-c=") {
+			return strings.TrimPrefix(a, "-c=")
+		}
+		if strings.HasPrefix(a, "-config=") {
+			return strings.TrimPrefix(a, "-config=")
+		}
+		if strings.HasPrefix(a, "--config=") {
+			return strings.TrimPrefix(a, "--config=")
+		}
 		if !strings.HasPrefix(a, "-") {
 			return a
 		}

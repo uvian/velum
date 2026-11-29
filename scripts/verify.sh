@@ -26,8 +26,8 @@ fi
 say "go vet"
 "$GO" vet ./cmd/... ./internal/...
 
-say "go test"
-"$GO" test ./...
+say "go test (-race)"
+"$GO" test -race ./...
 
 say "build"
 mkdir -p bin
@@ -41,7 +41,7 @@ say "smoke"
 "$GO" run ./cmd/xboard-core -smoke
 
 say "vendored xray"
-(cd "$ROOT/third_party/xray" && "$GO" test ./app/usergate/... ./app/dispatcher/...)
+(cd "$ROOT/third_party/xray" && "$GO" test -race ./app/usergate/... ./app/dispatcher/...)
 
 say "patch idempotency"
 bash scripts/apply-patches.sh

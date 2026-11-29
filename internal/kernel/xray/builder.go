@@ -103,6 +103,14 @@ func buildInbound(node *panel.NodeConfig, users []panel.UserInfo) (*core.Inbound
 		Settings:      (*json.RawMessage)(&raw),
 		StreamSetting: stream,
 	}
+	if sniffingEnabled {
+		// RouteOnly=true：仅提取 SNI/Host 供路由和访问审计使用，绝不改写实际出站目标 IP。
+		ic.SniffingConfig = &conf.SniffingConfig{
+			Enabled:      true,
+			DestOverride: conf.StringList{"http", "tls", "quic"},
+			RouteOnly:    true,
+		}
+	}
 	handler, err := ic.Build()
 	if err != nil {
 		return nil, fmt.Errorf("xray: build inbound %s: %w", node.Protocol, err)

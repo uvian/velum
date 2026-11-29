@@ -226,7 +226,10 @@ func TestHandshakeMachineMode(t *testing.T) {
 	if !h.Websocket.Enabled || h.Websocket.WSURL == "" {
 		t.Fatalf("unexpected handshake: %+v", h)
 	}
-	if c.Tag() != "machine-m-1" {
+	if c.Tag() != "machine-m-1-node-7" {
 		t.Fatalf("machine tag: %q", c.Tag())
+	}
+	if c.NodeID() != 7 {
+		t.Fatalf("machine nodeID: %d", c.NodeID())
 	}
 }

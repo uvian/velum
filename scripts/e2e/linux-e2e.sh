@@ -71,14 +71,29 @@ fi
 for c in php composer git curl sqlite3 python3; do command -v "$c" >/dev/null || die "缺 $c"; done
 php -m | grep -q pcntl && HAVE_PCNTL=1 || HAVE_PCNTL=0
 
-say "1. 面板：克隆 + 打补丁 + 依赖"
+VANILLA_PANEL=${VANILLA_PANEL:-1}
+
+say "1. 面板：克隆官方原版 Xboard + 安装 AccessAudit 原生插件 + 依赖"
 [ -d "$E2E/panel/.git" ] || git clone -q --depth 1 -b "$PANEL_HEAD" "$PANEL_REPO" "$E2E/panel" || die "克隆面板失败"
-[ -d "$E2E/core/.git" ]   || git clone -q --depth 1 -b "$BRANCH" "$REPO" "$E2E/core"       || die "克隆 xboard-core 失败"
+if [ ! -d "$E2E/core" ]; then
+  if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -f "${GITHUB_WORKSPACE}/go.mod" ]; then
+    mkdir -p "$E2E/core"
+    (cd "$GITHUB_WORKSPACE" && tar --exclude=.git --exclude=bin -cf - .) | (cd "$E2E/core" && tar -xf -)
+  else
+    git clone -q --depth 1 -b "$BRANCH" "$REPO" "$E2E/core" || die "克隆 xboard-core 失败"
+  fi
+fi
 cd "$E2E/panel"
-git apply --check "$E2E/core/panel-patch/0001-reality-schema-and-transport-guard.patch" 2>/dev/null \
-  && git apply "$E2E/core/panel-patch/0001-reality-schema-and-transport-guard.patch" \
-  || echo "  (补丁已打过或已不适用，继续)"
-php -l app/Models/Server.php >/dev/null && ok "补丁后 PHP 语法" || bad "PHP 语法"
+if [ "$VANILLA_PANEL" = "0" ]; then
+  git apply --check "$E2E/core/panel-patch/0001-reality-schema-and-transport-guard.patch" 2>/dev/null \
+    && git apply "$E2E/core/panel-patch/0001-reality-schema-and-transport-guard.patch" \
+    || echo "  (补丁已打过或已不适用，继续)"
+fi
+# 零侵入安装 AccessAudit 原生插件（不修改官方 Xboard 任何核心文件）
+rm -rf "$E2E/panel/plugins/AccessAudit"
+cp -r "$E2E/core/panel-plugin/AccessAudit" "$E2E/panel/plugins/AccessAudit"
+find "$E2E/panel/plugins/AccessAudit" -name '*.php' -print0 | xargs -0 -n1 php -l >/dev/null \
+  && ok "AccessAudit 插件 PHP 语法通过（官方 Xboard 核心源码零修改）" || bad "AccessAudit PHP 语法错误"
 [ -d vendor ] || timeout 600 composer install -q --no-interaction --no-progress --ignore-platform-reqs >"$E2E/logs/composer.log" 2>&1 || die "composer install 失败"
 composer show predis/predis >/dev/null 2>&1 || composer require -q --no-interaction --ignore-platform-reqs predis/predis >/dev/null 2>&1
 
@@ -109,16 +124,33 @@ app(App\Support\Setting::class)->save([
 \$u = App\Models\User::firstOrNew(['email' => 'u1@e2e.test']);
 \$u->fill(['password' => bcrypt('e2e-pass'), 'uuid' => '$UUID', 'transfer_enable' => 1099511627776,
           'device_limit' => 3, 'speed_limit' => 0, 'group_id' => 1, 'banned' => 0, 'is_admin' => 0,
-          // expired_at 必须显式给未来时间：面板 getAvailableUsers 用的是 orWhere('expired_at', NULL)，
-          // 生成的是 expired_at = NULL，永远不会匹配，NULL 过期的用户不会被下发。
           'expired_at' => time() + 86400 * 30,
           'token' => Illuminate\Support\Str::random(32)])->save();
+\$admin = App\Models\User::firstOrNew(['email' => 'admin@e2e.test']);
+\$admin->fill(['password' => bcrypt('admin-pass'), 'uuid' => '11111111-1111-1111-1111-111111111111',
+              'transfer_enable' => 1099511627776, 'group_id' => 1, 'banned' => 0, 'is_admin' => 1,
+              'expired_at' => time() + 86400 * 30,
+              'token' => Illuminate\Support\Str::random(32)])->save();
 \$s = App\Models\Server::firstOrNew(['id' => $NODE_ID]);
 \$s->fill(['type' => 'vless', 'name' => 'e2e-vless-tcp', 'group_ids' => [1], 'host' => '127.0.0.1',
           'port' => '$PORT_NODE', 'server_port' => $PORT_NODE, 'show' => 1, 'enabled' => 1, 'rate' => 1,
           'protocol_settings' => ['tls' => 0, 'network' => 'tcp', 'flow' => null,
                                   'encryption' => ['enabled' => false, 'decryption' => null]]])->save();
-echo "seeded user=".\$u->id." server=".\$s->id.PHP_EOL;
+\$pm = app(App\Services\Plugin\PluginManager::class);
+if (!App\Models\Plugin::where('code', 'access_audit')->exists()) {
+  \$pm->install('access_audit');
+}
+\$pm->enable('access_audit');
+\$cfgSvc = app(App\Services\Plugin\PluginConfigService::class);
+\$cfgSvc->updateConfig('access_audit', [
+  'enabled' => true,
+  'retention_days' => 14,
+  'max_batch_size' => 1000,
+  'violation_rules' => "*.bad.e2e.test\nkeyword:audit-bad",
+  'alert_telegram' => false,
+  'inject_clash_mlkem768' => true,
+]);
+echo "seeded user=".\$u->id." admin=".\$admin->id." server=".\$s->id.PHP_EOL;
 PHP
 php "$E2E/panel/e2e_seed.php" >"$E2E/logs/seed.log" 2>&1 || die "夹具失败"
 USER_ID=$(php -r 'require "'"$E2E"'/panel/vendor/autoload.php"; $a=require "'"$E2E"'/panel/bootstrap/app.php"; $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo App\Models\User::where("uuid","'"$UUID"'")->value("id");')
@@ -330,9 +362,14 @@ echo "seeded reality server=".\$s->id.PHP_EOL;
 PHP
   php "$E2E/panel/e2e_seed_reality.php" >"$E2E/logs/seed-reality.log" 2>&1 && ok "6c 夹具：REALITY 节点入库" || bad "6c REALITY 夹具失败"
 
-  # 面板 API 必须吐出归一化后的 camelCase 字段，节点才认。
   rcfg=$(curl -sS --max-time 10 "http://127.0.0.1:$PORT_PANEL/api/v2/server/config?token=$TOKEN&node_id=2" 2>/dev/null || true)
-  if echo "$rcfg" | grep -q '"mldsa65Seed"' && echo "$rcfg" | grep -q '"xver"'; then
+  if [ "$VANILLA_PANEL" = "1" ]; then
+    if echo "$rcfg" | grep -q '"tls":2' && echo "$rcfg" | grep -q "$RPRIV"; then
+      ok "6c 原版未改面板直出 reality_settings（零面板补丁兼容）"
+    else
+      bad "6c 原版面板未正确下发 REALITY 字段：$(echo "$rcfg" | head -c 200)"
+    fi
+  elif echo "$rcfg" | grep -q '"mldsa65Seed"' && echo "$rcfg" | grep -q '"xver"'; then
     ok "6c 面板 API 归一化 reality_settings（mldsa65Seed/xver 就位）"
   else
     bad "6c 面板 API 没有归一化 REALITY 字段：$(echo "$rcfg" | head -c 200)"
@@ -347,10 +384,15 @@ node:
   timeout: 15
   retry: 3
   pull_every: 30
-api: {listen: 127.0.0.1:8092, metrics: false}
-kernel: {xray: true, singbox: false, allow_private_targets: true}
+api: {listen: 127.0.0.1:8092, metrics: true}
+kernel: {xray: true, singbox: false, allow_private_targets: true, reality_allow_legacy_x25519: false}
+audit:
+  enabled: true
+  report_to_panel: true
+  flush_every_sec: 5
+  local_file: "$E2E/logs/audit-node2.jsonl"
 YAML
-  ( cd "$E2E/node" && nohup "$E2E/bin/xboard-core" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & )
+  ( cd "$E2E/node" && nohup "$E2E/bin/xboard-core" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & echo $! > "$E2E/node/node2.pid" )
   for i in $(seq 1 40); do grep -q 'kernel started' "$E2E/logs/node2.log" && break; sleep 0.5; done
   if grep -q 'kernel started' "$E2E/logs/node2.log"; then
     ok "6c REALITY 内核启动（面板下发的 reality_settings 被接受）"
@@ -493,7 +535,22 @@ PY
       bad "6e 未开启 MLKEM 竟然也通了——mihomo 默认值已变，请复核面板补丁里的 support-x25519mlkem768"
     elif grep -q "REALITY authentication failed" "$E2E/logs/mihomo-legacy.log" \
          && [ "${NFAIL1:-0}" -gt "${NFAIL0:-0}" ]; then
-      ok "6e 反向对照成立：去掉开关后 mihomo 报认证失败，节点侧 processed invalid connection +$((NFAIL1-NFAIL0))"
+      ok "6e 反向对照成立：严格模式下不带 MLKEM 的 mihomo 报认证失败，节点侧 processed invalid connection +$((NFAIL1-NFAIL0))"
+      # 6f：开启节点侧过渡开关 reality_allow_legacy_x25519=true 并用 SIGHUP 热重载，同一份无 MLKEM 配置必须连上
+      if [ -f "$E2E/node/node2.pid" ]; then
+        sed -i 's/reality_allow_legacy_x25519: false/reality_allow_legacy_x25519: true/' "$E2E/node/config2.yaml"
+        kill -HUP "$(cat "$E2E/node/node2.pid")" 2>/dev/null || true
+        sleep 1
+        lgot2=$(curl -sS --max-time 20 --socks5-hostname 127.0.0.1:$MLPORT -H "Host: audit-bad.e2e.test" "http://127.0.0.1:$PORT_ORIGIN/small.txt" || true)
+        if echo "$lgot2" | grep -q hello-e2e; then
+          ok "6f 节点侧 reality_allow_legacy_x25519=true + SIGHUP 热重载生效，无 MLKEM 的 mihomo 顺利连通"
+        else
+          bad "6f 开启 reality_allow_legacy_x25519 后无 MLKEM 的 mihomo 仍未连通"
+        fi
+        # 恢复严格模式
+        sed -i 's/reality_allow_legacy_x25519: true/reality_allow_legacy_x25519: false/' "$E2E/node/config2.yaml"
+        kill -HUP "$(cat "$E2E/node/node2.pid")" 2>/dev/null || true
+      fi
     else
       bad "6e 反向对照未复现：mihomo=$(grep -c 'REALITY authentication failed' "$E2E/logs/mihomo-legacy.log" 2>/dev/null || true) 节点新增=$((${NFAIL1:-0}-${NFAIL0:-0}))；$(tail -3 "$E2E/logs/mihomo-legacy.log" | tr '\n' ' ')"
     fi
@@ -533,51 +590,60 @@ else
   skip "10 本机 PHP 无 pcntl，WS 服务起不来"
 fi
 
-if [ -n "$RPRIV" ] && [ -n "$RDEST" ]; then
-  say "10. 面板补丁的后向兼容：旧格式 reality_settings（只有 server_name/dest/short_id/private_key）仍能下发"
-
-  # “从原版升级上来”的关键场景：库里躺着改造前保存的 REALITY 节点，只有老字段，
-  # 没有 xver / mldsa65_seed / server_names / short_ids 数组。打补丁后必须照常下发。
-  cat > "$E2E/panel/e2e_seed_legacy.php" <<PHP
-<?php
-require __DIR__.'/vendor/autoload.php';
-\$app = require __DIR__.'/bootstrap/app.php';
-\$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-\$s = App\Models\Server::firstOrNew(['id' => 3]);
-\$s->fill(['type' => 'vless', 'name' => 'e2e-legacy-reality', 'group_ids' => [1], 'host' => '127.0.0.1',
-          'port' => $((PORT_NODE+2)), 'server_port' => $((PORT_NODE+2)), 'show' => 1, 'enabled' => 1, 'rate' => 1,
-          'protocol_settings' => ['tls' => 2, 'network' => 'tcp', 'flow' => null,
-            'encryption' => ['enabled' => false, 'decryption' => null],
-            'reality_settings' => ['server_name' => '$RDEST', 'dest' => '$RDEST:443',
-              'server_port' => 443, 'private_key' => '$RPRIV', 'public_key' => '$RPUB',
-              'short_id' => '0123abcd']]])->save();
-echo "seeded legacy reality server=".\$s->id.PHP_EOL;
-PHP
-
-  if php "$E2E/panel/e2e_seed_legacy.php" >"$E2E/logs/seed-legacy.log" 2>&1; then
-    ok "10 旧格式 REALITY 节点写入成功（模拟改造前保存的数据）"
-    lcfg=$(curl -sS "http://127.0.0.1:$PORT_PANEL/api/v2/server/config?node_id=3&token=$TOKEN" || true)
-    if echo "$lcfg" | grep -q '"tls":2' && echo "$lcfg" | grep -q "$RPUB"; then
-      ok "10 旧格式节点仍能下发 config（补丁对已有数据是纯增量）"
-    else
-      bad "10 旧格式节点下发失败：$(echo "$lcfg" | head -c 200)"
-    fi
+say "11. AccessAudit 原生插件全链路（订阅注入 + 域名嗅探上报 + 违规标红 + 管理员 API/看板）"
+if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
+  # 11a) 验证零修改原版 Xboard + AccessAudit 插件为 ClashMeta 订阅自动注入 support-x25519mlkem768: true
+  UTOK=$(cd "$E2E/panel" && php -r 'require "vendor/autoload.php"; $a=require "bootstrap/app.php"; $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo App\Models\User::find('"$USER_ID"')->token;')
+  SUB_YAML=$(curl -sS --max-time 10 -A "clash-verge/v2.2.0" "http://127.0.0.1:$PORT_PANEL/api/v1/client/subscribe?token=$UTOK&flag=clashmeta" || true)
+  if echo "$SUB_YAML" | grep -q "reality-opts:" && echo "$SUB_YAML" | grep -q "support-x25519mlkem768: true"; then
+    ok "11a AccessAudit 插件零侵入为原版 Xboard ClashMeta 订阅注入 support-x25519mlkem768: true"
   else
-    bad "10 旧格式 REALITY 节点写入失败：$(tail -3 "$E2E/logs/seed-legacy.log" | tr '\n' ' ')"
+    bad "11a ClashMeta 订阅未注入 support-x25519mlkem768: $(echo "$SUB_YAML" | head -c 300)"
   fi
 
-  # 补丁不许碰数据库结构：升级路径是 `php artisan xboard:update`（只跑 migrate），
-  # 多出来的迁移文件会改变升级路径；protocol_settings 是 JSON 列，新字段不需要迁移。
-  MIGN=$(git apply --numstat "$E2E/core/panel-patch/0001-reality-schema-and-transport-guard.patch" 2>/dev/null \
-         | awk '{print $3}' | grep -c '^database/migrations/' || true)
-  if [ "${MIGN:-0}" -eq 0 ]; then
-    ok "10 补丁未新增/修改 database/migrations（升级不改 schema，protocol_settings 仍是 JSON 列）"
+  # 11b) 经 REALITY 节点发一次带违规 Host 头的 HTTP 请求，等 node2 窗口聚合（5s）上报到插件接口
+  curl -sS --max-time 15 --socks5 127.0.0.1:$RCLI -H "Host: audit-bad.e2e.test" "http://127.0.0.1:$PORT_ORIGIN/small.txt" >/dev/null || true
+  AUDIT_HIT=""
+  for _ in $(seq 1 12); do
+    sleep 2
+    AUDIT_HIT=$(cd "$E2E/panel" && php -r '
+      require "vendor/autoload.php"; $a=require "bootstrap/app.php";
+      $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+      $row = Illuminate\Support\Facades\DB::table("v2_access_audit_logs")
+        ->where("user_id", '"$USER_ID"')
+        ->where("target_host", "audit-bad.e2e.test")
+        ->first();
+      if ($row) echo $row->user_id.":".$row->target_host.":".$row->is_flagged.":".$row->matched_rule;
+    ' 2>/dev/null || true)
+    [ -n "$AUDIT_HIT" ] && break
+  done
+  if echo "$AUDIT_HIT" | grep -q "^${USER_ID}:audit-bad.e2e.test:1:"; then
+    ok "11b 分用户访问审计全链路入库且违规标红（$AUDIT_HIT）"
   else
-    bad "10 补丁动了 database/migrations（$MIGN 个文件），升级路径不再纯净"
+    bad "11b 未在 v2_access_audit_logs 查到违规记录（got=${AUDIT_HIT:-<empty>}）"
+    curl -sS "http://127.0.0.1:8092/audit/recent" 2>/dev/null | head -c 400 || true
+    echo
+  fi
+
+  # 11c) 校验管理员 Sanctum 鉴权接口与可视化看板页面
+  ADMIN_TOK=$(cd "$E2E/panel" && php -r '
+    require "vendor/autoload.php"; $a=require "bootstrap/app.php";
+    $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $admin = App\Models\User::where("email", "admin@e2e.test")->first();
+    echo $admin->createToken("e2e")->plainTextToken;
+  ' 2>/dev/null || true)
+  LOGS_JSON=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/logs?flagged=1" || true)
+  DASH_CODE=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT_PANEL/plugin/access-audit/dashboard")
+  if echo "$LOGS_JSON" | grep -q "audit-bad.e2e.test" && [ "$DASH_CODE" = "200" ]; then
+    ok "11c 管理员审计 API（flagged=1）与可视化看板（HTTP $DASH_CODE）均正常"
+  else
+    bad "11c 管理员审计接口/看板异常：dash=$DASH_CODE logs=$(echo "$LOGS_JSON" | head -c 200)"
   fi
 else
-  skip "10 没有 REALITY 密钥/dest，跳过后向兼容检查"
+  skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"
 fi
+
 
 
 say "结果"

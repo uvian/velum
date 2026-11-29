@@ -4,30 +4,33 @@
 取 `wyx2685/v2node` 的**现代协议覆盖 + 内核集成方式**，取 `cedar2025/Xboard-Node` 的**运维层（推送/机器模式/证书/双内核）**，内核基线锁 **Xray-core v26.11.9**。
 
 > 文档：
+> [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md)（生产部署 / 三步灰度 / 持续升级手册）·
+> [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)（Xboard 原生审计与 REALITY 兼容插件）·
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（架构与决策记录）·
 > [docs/CONTRACT.md](docs/CONTRACT.md)（与面板的逐字段契约，含证据行号）·
-> [docs/PANEL-PATCH.md](docs/PANEL-PATCH.md)（面板补丁：为什么动、怎么装、怎么回滚）·
 > [docs/STATUS.md](docs/STATUS.md)（已实现 / 未实现 / 怎么验）·
 > [SECURITY.md](SECURITY.md)（威胁模型 / 安全默认值 / 攻击面与防护 / 部署清单）
-> [docs/PANEL-IMPROVEMENTS.md](docs/PANEL-IMPROVEMENTS.md)（面板更长期的改造清单）
 
 
 ## 目录
 
 ```
-cmd/xboard-core/          # 入口（node 模式 / machine 模式 / standalone）
-internal/config/          # YAML 配置 + 校验 + 热重载
-internal/panel/           # 面板契约：/api/v2/server/*（含 V1 兼容）
-internal/kernel/          # 内核抽象（xray / singbox 双实现）
-internal/kernel/xray/     # 配置构建（安全默认在此集中收敛）+ 运行时热更新
-internal/gate/            # 设备数 + 限速闸门（被 usergate 补丁调用）
+cmd/xboard-core/          # 入口（node 模式 / machine 模式 / SIGHUP 热重载 / 多协议 smoke）
+internal/config/          # YAML 配置 + 校验（含 Gate / Audit / REALITY 兼容配置）
+internal/panel/           # 官方原版 Xboard V2 契约（ETag + msgpack + gzip 审计上报）
+internal/kernel/          # 内核抽象（专注 Xray REALITY，sing-box 可选关闭）
+internal/kernel/xray/     # 配置构建（安全默认 + RouteOnly 域名嗅探）+ 热更新
+internal/gate/            # 防激增设备数（IPv6 /64 聚合 + 活跃连接追踪 + LRU 驱逐）+ 限速
+internal/audit/           # 非阻塞分用户访问审计采集、窗口去重聚合与批量上报
 internal/sysinfo/         # 面板 status 必填项（cpu/mem/swap/disk，零依赖）
 internal/traffic/         # 每用户流量计数与上报
-internal/metrics/         # Prometheus 指标 + 健康检查
-internal/cert/            # ACME 证书管理（certmagic + libdns）
-third_party/xray/         # vendored Xray-core + 补丁序列
-panel-patch/              # 面板侧补丁（对 cedar2025/Xboard 的零迁移改动）
-docs/                     # 架构决策记录、面板改造清单
+internal/metrics/         # Prometheus 指标 + 健康检查 + /audit/recent
+third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（源码不入库）
+third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
+panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件（MariaDB 审计看板 + 零侵入 ClashMeta 注入）
+deploy/                   # 生产加固 systemd 服务文件
+scripts/                  # vendor / patches / verify / bump-xray / install(--rollback) / linux-e2e
+docs/                     # 架构决策记录、契约文档与生产灰度清单
 ```
 
 ## 构建
