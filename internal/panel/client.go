@@ -158,7 +158,7 @@ func (c *Client) Config(ctx context.Context) (*NodeConfig, bool, error) {
 		return c.cache, false, nil
 	case http.StatusOK:
 	default:
-		return nil, false, fmt.Errorf("config: status %d body %s", r.StatusCode(), truncate(r.Body(), 256))
+		return nil, false, fmt.Errorf("config: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
 	}
 	var out NodeConfig
 	if err := json.Unmarshal(r.Body(), &out); err != nil {
@@ -213,11 +213,6 @@ func (c *Client) Users(ctx context.Context) ([]UserInfo, error) {
 	default:
 		return nil, fmt.Errorf("user: status %d", r.StatusCode())
 	}
-	if et := r.Header().Get("Etag"); et != "" {
-		c.mu.Lock()
-		c.userETag = et
-		c.mu.Unlock()
-	}
 
 	// 面板只在 Accept 到位时才回 msgpack；这里两种都吃。
 	var body UsersResponse
@@ -227,6 +222,12 @@ func (c *Client) Users(ctx context.Context) ([]UserInfo, error) {
 		}
 	} else if err := json.NewDecoder(r.RawResponse.Body).Decode(&body); err != nil {
 		return nil, fmt.Errorf("user: decode json: %w", err)
+	}
+	// 解码成功后再更新 ETag，避免半截响应毒化 ETag 导致后续 304 漏更用户。
+	if et := r.Header().Get("Etag"); et != "" {
+		c.mu.Lock()
+		c.userETag = et
+		c.mu.Unlock()
 	}
 	return body.Users, nil
 }
@@ -247,7 +248,7 @@ func (c *Client) Report(ctx context.Context, rep *Report) error {
 		return fmt.Errorf("POST report: %w", redact(err))
 	}
 	if r.StatusCode() != http.StatusOK {
-		return fmt.Errorf("report: status %d body %s", r.StatusCode(), truncate(r.Body(), 256))
+		return fmt.Errorf("report: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
 	}
 	return nil
 }
@@ -289,7 +290,7 @@ func (c *Client) ReportAudit(ctx context.Context, reportPath string, records any
 		return ErrNotFound
 	}
 	if r.StatusCode() < 200 || r.StatusCode() >= 300 {
-		return fmt.Errorf("audit report: status %d body %s", r.StatusCode(), truncate(r.Body(), 256))
+		return fmt.Errorf("audit report: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
 	}
 	return nil
 }
@@ -304,7 +305,7 @@ func (c *Client) Handshake(ctx context.Context) (*Handshake, error) {
 		return nil, fmt.Errorf("handshake: %w", redact(err))
 	}
 	if r.StatusCode() != http.StatusOK {
-		return nil, fmt.Errorf("handshake: status %d body %s", r.StatusCode(), truncate(r.Body(), 256))
+		return nil, fmt.Errorf("handshake: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
 	}
 	var h Handshake
 	if err := json.Unmarshal(r.Body(), &h); err != nil {

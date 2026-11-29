@@ -12,11 +12,43 @@
 > [SECURITY.md](SECURITY.md)（威胁模型 / 安全默认值 / 攻击面与防护 / 部署清单）
 
 
+## 快速部署（一键引导安装 / Docker Compose）
+
+### 方式 1：一键引导式安装脚本（推荐，支持 `systemd` 原生或 `Docker Compose`）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash
+```
+
+按提示依次输入面板地址、通讯密钥、节点 ID、是否开启 REALITY 过渡兼容与访问审计即可自动完成安装与健康检查；同时内置运维命令：
+
+```bash
+# 仅升级程序/镜像（保留配置，自动备份 .bak）
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --upgrade
+# 10 秒回滚到上一个版本
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --rollback
+# 无人值守批量部署
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
+  sudo bash -s -- --yes --mode systemd --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 40 --audit true --legacy-x25519 false
+```
+
+### 方式 2：Docker Compose（零配置文件 `.env` 驱动）
+
+```bash
+mkdir -p /opt/xboard-core && cd /opt/xboard-core
+curl -fsSLO https://raw.githubusercontent.com/uvian/xboard-core/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/.env.example -o .env
+nano .env   # 填入 XBOARD_API_HOST / XBOARD_API_KEY / XBOARD_NODE_ID
+docker compose up -d
+```
+
+> 面板端零侵入审计与 ClashMeta 订阅注入插件见 [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)。
+
 ## 目录
 
 ```
 cmd/xboard-core/          # 入口（node 模式 / machine 模式 / SIGHUP 热重载 / 多协议 smoke）
-internal/config/          # YAML 配置 + 校验（含 Gate / Audit / REALITY 兼容配置）
+internal/config/          # YAML + 环境变量零配置加载与校验（含 Gate / Audit / REALITY 兼容配置）
 internal/panel/           # 官方原版 Xboard V2 契约（ETag + msgpack + gzip 审计上报）
 internal/kernel/          # 内核抽象（专注 Xray REALITY，sing-box 可选关闭）
 internal/kernel/xray/     # 配置构建（安全默认 + RouteOnly 域名嗅探）+ 热更新
@@ -29,7 +61,9 @@ third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（源码
 third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
 panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件（MariaDB 审计看板 + 零侵入 ClashMeta 注入）
 deploy/                   # 生产加固 systemd 服务文件
-scripts/                  # vendor / patches / verify / bump-xray / install(--rollback) / linux-e2e
+Dockerfile                # 多阶段与预编译双目标镜像定义（linux/amd64, linux/arm64）
+docker-compose.yml        # 开箱即用 host 网络模式 Compose 模板（配合 .env.example）
+scripts/                  # vendor / patches / verify / bump-xray / install(引导式+回滚) / linux-e2e
 docs/                     # 架构决策记录、契约文档与生产灰度清单
 ```
 
@@ -56,7 +90,7 @@ vendored `app/usergate` 与 `app/dispatcher` 单测均已通过。
 ## 安全默认（不可被面板覆盖的硬约束）
 
 1. 所有监听 socket `SetMultipathTCP(false)`（CVE-2026-98432），除非配置显式 `sockopt.tcpMptcp: true`。
-2. 进程启动即 `debug.SetGCPercent` 之外还校验 `GODEBUG` 是否含 `multipathtcp=0`，缺失则 WARN 并继续；`install.sh` 默认写入。
+2. 进程启动即 `debug.SetGCPercent` 之外还校验 `GODEBUG` 是否含 `multipathtcp=0`，缺失则 WARN 并继续；`install.sh` 与 `Dockerfile` 默认写入。
 3. `allowInsecure` 在构建层被拒绝并翻译为 `pinnedPeerCertSha256` / `verifyPeerCertByName`。
 4. `h2`/`http`/`h3`/`quic` 传输在构建层直接报错（上游已删除），不会静默降级成 tcp。
 5. REALITY：`shortIds` 非空校验、`dest` 必填、`maxTimeDiff` 缺省 90s、可选 `mldsa65Seed`/`xver`/`limitFallback*`。
@@ -64,17 +98,11 @@ vendored `app/usergate` 与 `app/dispatcher` 单测均已通过。
 
 ## 客户端要求（REALITY 节点）
 
-Xray **v26.9.9** 起，REALITY 服务端只接受携带 **X25519MLKEM768** 密钥共享的 ClientHello
-（`xtls/reality` `tls.go:233-235` 硬 `break`），而 mihomo 默认把 MLKEM768 摘掉
-（`component/tls/reality.go:58`）。所以：
+Xray **v26.9.9** 起，REALITY 服务端默认只接受携带 **X25519MLKEM768** 密钥共享的 ClientHello
+（`xtls/reality` `tls.go:233-235`），而 mihomo 默认把 MLKEM768 摘掉。本项目提供双层零侵入方案：
 
-- **mihomo 系客户端**（FlClash / Clash Verge Rev / Nikki）：订阅里必须带
-  `reality-opts.support-x25519mlkem768: true`。本项目 `panel-patch` 已让 Xboard 的
-  `ClashMeta.php` 下发该键，直接打补丁即可。客户端内置的 mihomo 内核需支持该键：
-  **mihomo v1.19.34 实测可用**（E2E 6d/6e 双向断言：带键通、不带键必失败）；
-  更老的内核会忽略未知键，表现为仍然连不上。
-- **xray 系客户端**：无影响，本来就发 MLKEM768。
-- 缺这个键时的现象：客户端 `REALITY authentication failed`，节点侧只留
-  `REALITY: processed invalid connection from <addr>: authentication failed or validation criteria not met`
-  （`tls.go:490` + `:484`），两边都没有更细的原因。
+- **推荐（严格模式 + 原生插件）**：在官方原版 Xboard 中安装 [panel-plugin/AccessAudit](panel-plugin/AccessAudit) 原生插件（零修改核心源码），自动为 ClashMeta REALITY 订阅注入 `support-x25519mlkem768: true`，**mihomo v1.19.34+ 实测直连严格模式通过**。
+- **过渡期（零断流开关）**：尚未要求全部用户刷新订阅前，可在节点侧临时开启 `kernel.reality_allow_legacy_x25519: true`（支持 `SIGHUP` 不断流热切换），待用户刷新订阅后再切回 `false`。
+- **xray 系客户端**：无影响，原生发送 MLKEM768。
+
 

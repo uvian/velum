@@ -3,67 +3,108 @@
 namespace Plugin\AccessAudit\Services;
 
 /**
- * 违规域名规则匹配器：
- *   - 空行和 # 开头为注释
- *   - keyword:xxx   -> 子串匹配
- *   - regex:...     -> 正则匹配（自动防无效正则崩溃）
- *   - *.example.com -> 匹配 example.com 及其任意子域名
- *   - example.com   -> 精确匹配或后缀匹配（.example.com）
+ * 违规域名规则匹配器。
+ * 每行一条规则（忽略空行和 # 注释）：
+ *   - 精确/子域匹配：badsite.com（同时匹配 badsite.com 与 *.badsite.com）
+ *   - 通配前缀：*.badsite.com
+ *   - 关键词：keyword:gambling
+ *   - 正则：regex:^bad[0-9]+\.example\.com$（限制长度与 PCRE 回溯上限防 ReDoS）
  */
 class AuditRuleMatcher
 {
-    /** @var array<int, array{type: string, raw: string, pattern: string}> */
+    private const MAX_REGEX_LEN = 256;
+    private const PCRE_BACKTRACK_LIMIT = '10000';
+    private const PCRE_RECURSION_LIMIT = '100';
+
+    /** @var array<int, array{type:string, pattern:string, raw:string}> */
     private array $rules = [];
 
     public function __construct(string $rawRules)
     {
-        $lines = preg_split('/\r\n|\r|\n/', $rawRules) ?: [];
-        foreach ($lines as $line) {
-            $trimmed = trim($line);
-            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+        foreach (preg_split('/\r\n|\r|\n/', $rawRules) ?: [] as $line) {
+            $line = trim($line);
+            if ($line === '' || str_starts_with($line, '#')) {
                 continue;
             }
-            if (str_starts_with($trimmed, 'keyword:')) {
-                $kw = strtolower(trim(substr($trimmed, 8)));
+            $lower = strtolower($line);
+            if (str_starts_with($lower, 'keyword:')) {
+                $kw = trim(substr($lower, 8));
                 if ($kw !== '') {
-                    $this->rules[] = ['type' => 'keyword', 'raw' => $trimmed, 'pattern' => $kw];
+                    $this->rules[] = ['type' => 'keyword', 'pattern' => $kw, 'raw' => $line];
                 }
                 continue;
             }
-            if (str_starts_with($trimmed, 'regex:')) {
-                $expr = trim(substr($trimmed, 6));
-                if ($expr !== '') {
-                    $delimited = '/' . str_replace('/', '\/', $expr) . '/i';
-                    if (@preg_match($delimited, '') !== false) {
-                        $this->rules[] = ['type' => 'regex', 'raw' => $trimmed, 'pattern' => $delimited];
-                    }
+            if (str_starts_with($lower, 'regex:')) {
+                $expr = trim(substr($line, 6));
+                if ($expr === '' || strlen($expr) > self::MAX_REGEX_LEN || str_contains($expr, "\0")) {
+                    continue;
+                }
+                // 使用 ~ 作为分隔符并仅转义未被转义的 ~，避免破坏用户正则中的 \/
+                $escaped = preg_replace('/(?<!\\\\)~/', '\\~', $expr);
+                if ($escaped === null) {
+                    continue;
+                }
+                $delimited = '~' . $escaped . '~i';
+                if (@preg_match($delimited, '') !== false) {
+                    $this->rules[] = ['type' => 'regex', 'pattern' => $delimited, 'raw' => $line];
                 }
                 continue;
             }
-            $domain = strtolower(ltrim($trimmed, '*.'));
+            // 域名规则：剥离末尾点与 *. 前缀，统一小写
+            $domain = rtrim(ltrim($lower, '*.'), '.');
             if ($domain !== '') {
-                $this->rules[] = ['type' => 'domain', 'raw' => $trimmed, 'pattern' => $domain];
+                $this->rules[] = ['type' => 'domain', 'pattern' => $domain, 'raw' => $line];
             }
         }
     }
 
+    /**
+     * 命中时返回命中的原始规则文本，未命中返回 null。
+     */
     public function match(string $host): ?string
     {
-        if (empty($this->rules) || $host === '') {
+        // 剥离 FQDN 末尾点（如 blocked.com.），防止尾部点绕过域名规则
+        $h = rtrim(strtolower(trim($host)), '.');
+        if ($h === '' || empty($this->rules)) {
             return null;
         }
-        $h = strtolower(trim($host));
         foreach ($this->rules as $r) {
-            $hit = match ($r['type']) {
-                'keyword' => str_contains($h, $r['pattern']),
-                'regex' => preg_match($r['pattern'], $h) === 1,
-                'domain' => $h === $r['pattern'] || str_ends_with($h, '.' . $r['pattern']),
-                default => false,
-            };
-            if ($hit) {
-                return mb_substr($r['raw'], 0, 128);
+            switch ($r['type']) {
+                case 'domain':
+                    if ($h === $r['pattern'] || str_ends_with($h, '.' . $r['pattern'])) {
+                        return $r['raw'];
+                    }
+                    break;
+                case 'keyword':
+                    if (str_contains($h, $r['pattern'])) {
+                        return $r['raw'];
+                    }
+                    break;
+                case 'regex':
+                    if ($this->safeRegexMatch($r['pattern'], $h)) {
+                        return $r['raw'];
+                    }
+                    break;
             }
         }
         return null;
+    }
+
+    private function safeRegexMatch(string $pattern, string $subject): bool
+    {
+        $prevBacktrack = ini_get('pcre.backtrack_limit');
+        $prevRecursion = ini_get('pcre.recursion_limit');
+        @ini_set('pcre.backtrack_limit', self::PCRE_BACKTRACK_LIMIT);
+        @ini_set('pcre.recursion_limit', self::PCRE_RECURSION_LIMIT);
+        try {
+            return @preg_match($pattern, $subject) === 1;
+        } finally {
+            if ($prevBacktrack !== false) {
+                @ini_set('pcre.backtrack_limit', (string) $prevBacktrack);
+            }
+            if ($prevRecursion !== false) {
+                @ini_set('pcre.recursion_limit', (string) $prevRecursion);
+            }
+        }
     }
 }

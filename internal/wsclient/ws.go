@@ -234,9 +234,12 @@ func (c *Conn) ReadMessage() ([]byte, error) {
 				return msg, nil
 			}
 		case opClose:
-			// echo 一次 close 再返回，避免服务端等超时。
+			// echo 一次 close 并立即关闭底层连接，避免消费 closeOnce 后 defer Close() 变成空操作导致 FD 泄漏。
 			_ = c.writeFrame(opClose, payload)
-			c.closeOnce.Do(func() { c.closeErr = ErrClosed })
+			c.closeOnce.Do(func() {
+				c.closeErr = ErrClosed
+				_ = c.conn.Close()
+			})
 			return nil, ErrClosed
 		case opPing:
 			if err := c.writeFrame(opPong, payload); err != nil {

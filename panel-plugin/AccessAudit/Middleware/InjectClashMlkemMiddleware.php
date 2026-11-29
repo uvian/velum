@@ -2,6 +2,7 @@
 
 namespace Plugin\AccessAudit\Middleware;
 
+use App\Models\Plugin as PluginModel;
 use Closure;
 use Illuminate\Http\Request;
 use Plugin\AccessAudit\Services\AuditConfig;
@@ -47,7 +48,20 @@ class InjectClashMlkemMiddleware
         if (!str_contains($path, 'subscribe') && !str_starts_with($path, 's/')) {
             return false;
         }
-        if (!(bool) AuditConfig::get('inject_clash_mlkem768', true)) {
+        // 绝不处理 JSON / HTML / 二进制响应，防止误伤 JSON API 响应体
+        $ct = strtolower((string) $response->headers->get('Content-Type', ''));
+        if ($ct !== '' && (str_contains($ct, 'json') || str_contains($ct, 'html') || str_contains($ct, 'octet-stream'))) {
+            return false;
+        }
+        // Octane 长驻 worker 下确认插件仍处于启用状态
+        try {
+            if (!PluginModel::where('code', 'access_audit')->where('is_enabled', true)->exists()) {
+                return false;
+            }
+        } catch (\Throwable) {
+            // 测试或未迁表环境忽略
+        }
+        if (!AuditConfig::getBool('inject_clash_mlkem768', true)) {
             return false;
         }
         return true;
@@ -71,7 +85,7 @@ class InjectClashMlkemMiddleware
                 if (preg_match('/support-x25519mlkem768\s*:/', $inner)) {
                     return $m[0];
                 }
-                $trimmed = rtrim($inner);
+                $trimmed = rtrim($inner, " \t\r\n,");
                 if (trim($trimmed) === '') {
                     return $prefix . '{ support-x25519mlkem768: true }';
                 }
@@ -100,7 +114,8 @@ class InjectClashMlkemMiddleware
 
             while ($j < $count) {
                 $next = $lines[$j];
-                if (trim($next) === '') {
+                $trimmedNext = trim($next);
+                if ($trimmedNext === '' || str_starts_with($trimmedNext, '#')) {
                     $j++;
                     continue;
                 }

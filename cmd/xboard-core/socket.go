@@ -240,12 +240,12 @@ func (r *runner) applyDelta(ctx context.Context, action string, incoming []panel
 	switch action {
 	case "add", "update":
 		added := make([]panel.UserInfo, 0, len(incoming))
+		deleted := make([]panel.UserInfo, 0)
 		modified := make([]panel.UserInfo, 0, len(incoming))
+		nextUsers := append([]panel.UserInfo(nil), r.users...)
 		for _, u := range incoming {
-			old, exists := byID(r.users, u.ID)
+			old, exists := byID(nextUsers, u.ID)
 			if exists {
-				// 修改类 delta 可能只带要改的字段：uuid/限额用本地值补齐，
-				// 否则内核会按 email（id.uuid）找不到用户而静默不生效。
 				u.UUID = mergeUUID(u.UUID, old.UUID)
 				if u.SpeedLimit == 0 {
 					u.SpeedLimit = old.SpeedLimit
@@ -253,7 +253,13 @@ func (r *runner) applyDelta(ctx context.Context, action string, incoming []panel
 				if u.DeviceLimit == 0 {
 					u.DeviceLimit = old.DeviceLimit
 				}
-				modified = append(modified, u)
+				if u.UUID != old.UUID {
+					// 用户重置了 UUID：必须同步吊销旧凭据 <uid>.<old_uuid>，防止旧 UUID 永久有效
+					deleted = append(deleted, old)
+					added = append(added, u)
+				} else {
+					modified = append(modified, u)
+				}
 			} else {
 				if u.UUID == "" {
 					slog.Warn("sync.user.delta add without uuid, skipped", "uid", u.ID)
@@ -261,35 +267,38 @@ func (r *runner) applyDelta(ctx context.Context, action string, incoming []panel
 				}
 				added = append(added, u)
 			}
-			r.users = upsertUser(r.users, u)
+			nextUsers = upsertUser(nextUsers, u)
 		}
-		if len(added)+len(modified) == 0 {
+		if len(added)+len(deleted)+len(modified) == 0 {
 			return nil
 		}
-		r.gate.UpdateUser(r.node.Tag, toGateUsers(added), nil, toGateUsers(modified))
-		if err := r.kernel.UpdateUsers(ctx, added, nil, modified); err != nil {
+		if err := r.kernel.UpdateUsers(ctx, added, deleted, modified); err != nil {
 			return err
 		}
+		r.users = nextUsers
+		r.gate.UpdateUser(r.node.Tag, toGateUsers(added), toGateUsers(deleted), toGateUsers(modified))
 		r.metrics.Users.Store(int64(len(r.users)))
-		slog.Info("user delta applied", "action", action, "added", len(added), "modified", len(modified))
+		slog.Info("user delta applied", "action", action, "added", len(added), "deleted", len(deleted), "modified", len(modified))
 
 	case "remove":
 		deleted := make([]panel.UserInfo, 0, len(incoming))
+		nextUsers := append([]panel.UserInfo(nil), r.users...)
 		for _, u := range incoming {
-			old, ok := byID(r.users, u.ID)
+			old, ok := byID(nextUsers, u.ID)
 			if !ok {
 				continue
 			}
 			deleted = append(deleted, old)
-			r.users = removeUser(r.users, u.ID)
+			nextUsers = removeUser(nextUsers, u.ID)
 		}
 		if len(deleted) == 0 {
 			return nil
 		}
-		r.gate.UpdateUser(r.node.Tag, nil, toGateUsers(deleted), nil)
 		if err := r.kernel.UpdateUsers(ctx, nil, deleted, nil); err != nil {
 			return err
 		}
+		r.users = nextUsers
+		r.gate.UpdateUser(r.node.Tag, nil, toGateUsers(deleted), nil)
 		r.metrics.Users.Store(int64(len(r.users)))
 		slog.Info("user delta applied", "action", action, "deleted", len(deleted))
 

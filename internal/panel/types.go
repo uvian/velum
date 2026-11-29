@@ -221,7 +221,7 @@ type UserInfo struct {
 
 // UsersResponse 是 UniProxyController::user() 的包装。
 type UsersResponse struct {
-	Users []UserInfo `json:"users"`
+	Users []UserInfo `json:"users" msgpack:"users"`
 }
 
 // Report 是 POST /api/v2/server/report 的请求体（V2 把四类上报合并成一次）。

@@ -3,12 +3,16 @@
 namespace Plugin\AccessAudit\Controllers;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Contracts\View\View;
+use Illuminate\Http\Response;
 
 class DashboardController extends Controller
 {
-    public function index(): View
+    public function index(): Response
     {
-        return view('AccessAudit::dashboard');
+        return response()
+            ->view('AccessAudit::dashboard')
+            ->header('X-Frame-Options', 'DENY')
+            ->header('X-Content-Type-Options', 'nosniff')
+            ->header('Referrer-Policy', 'same-origin');
     }
 }

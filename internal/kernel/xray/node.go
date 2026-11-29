@@ -7,10 +7,10 @@ import (
 
 	"github.com/xboard-ng/xboard-core/internal/panel"
 	"github.com/xtls/xray-core/app/usergate"
-	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/inbound"
 	"github.com/xtls/xray-core/features/stats"
+	"github.com/xtls/xray-core/proxy"
 )
 
 // Node 是 xray 内核的运行时封装，一个进程内每个节点一个 Node。
@@ -53,10 +53,12 @@ func (n *Node) Start(ctx context.Context, node *panel.NodeConfig, users []panel.
 		return fmt.Errorf("xray: build instance: %w", err)
 	}
 	if err := inst.Start(); err != nil {
+		_ = inst.Close()
 		return fmt.Errorf("xray: start: %w", err)
 	}
 	n.mu.Lock()
 	n.instance, n.node, n.users, n.tag = inst, node, users, node.Tag
+	n.lastTraffic = nil
 	n.mu.Unlock()
 	return nil
 }
@@ -82,6 +84,8 @@ func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig) error {
 	}
 	n.mu.Lock()
 	n.instance, n.node, n.tag = inst, node, node.Tag
+	// 新实例 stats 计数器从 0 重新累计，必须清空旧基线避免首拍增量被截断为 0。
+	n.lastTraffic = nil
 	n.mu.Unlock()
 	if old != nil {
 		_ = old.Close()
@@ -89,8 +93,8 @@ func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig) error {
 	return nil
 }
 
-// UpdateUsers 走 inbound.Manager 的 AddUser/RemoveUser 热更新，
-// 与 Xboard-Node / v2node 同款路径：加一个用户不必重启内核（重启会断所有在线连接）。
+// UpdateUsers 走 inbound.Manager -> proxy.GetInbound -> proxy.UserManager 热更新：
+// 加/删一个用户不必重启内核（重启会断所有在线连接）。
 func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel.UserInfo) error {
 	n.mu.RLock()
 	inst, tag, node, current := n.instance, n.tag, n.node, n.users
@@ -106,40 +110,50 @@ func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel
 	if err != nil {
 		return fmt.Errorf("xray: inbound %q: %w", tag, err)
 	}
-	um, ok := handler.(interface {
-		AddUser(context.Context, []*protocol.User) error
-		RemoveUser(context.Context, []*protocol.User) error
-	})
+	gi, ok := handler.(proxy.GetInbound)
 	if !ok {
-		return fmt.Errorf("xray: inbound %q does not support hot user update", tag)
+		return fmt.Errorf("xray: inbound %q does not expose proxy.GetInbound", tag)
+	}
+	um, ok := gi.GetInbound().(proxy.UserManager)
+	if !ok {
+		return fmt.Errorf("xray: inbound %q does not support proxy.UserManager hot update", tag)
 	}
 
-	upsert := append(append([]panel.UserInfo{}, added...), modified...)
-	if len(upsert) > 0 {
-		list := make([]*protocol.User, 0, len(upsert))
-		for _, u := range upsert {
-			pu, err := buildUser(node.Protocol, u)
-			if err != nil {
-				return err
-			}
-			list = append(list, pu)
-		}
-		if err := um.AddUser(ctx, list); err != nil {
-			return fmt.Errorf("xray: AddUser: %w", err)
-		}
+	existingEmails := make(map[string]struct{}, len(current))
+	for _, u := range current {
+		existingEmails[Email(u)] = struct{}{}
 	}
-	if len(deleted) > 0 {
-		list := make([]*protocol.User, 0, len(deleted))
-		for _, u := range deleted {
-			pu, err := buildUser(node.Protocol, u)
-			if err != nil {
-				return err
-			}
-			list = append(list, pu)
+
+	// 1) 先删除（包含被移除用户与换了 UUID 的旧凭据），避免先加后删或重名冲突。
+	for _, u := range deleted {
+		email := Email(u)
+		if _, present := existingEmails[email]; !present {
+			continue
 		}
-		if err := um.RemoveUser(ctx, list); err != nil {
-			return fmt.Errorf("xray: RemoveUser: %w", err)
+		if err := um.RemoveUser(ctx, email); err != nil {
+			return fmt.Errorf("xray: RemoveUser %s: %w", email, err)
 		}
+		delete(existingEmails, email)
+	}
+
+	// 2) 添加新用户（以及 UUID 变化后的新凭据）；仅改限速/设备数的 modified 用户 email 未变，
+	//    Xray 侧无需重复 AddUser（否则校验器会报 User already exists）。
+	upsert := make([]panel.UserInfo, 0, len(added)+len(modified))
+	upsert = append(upsert, added...)
+	upsert = append(upsert, modified...)
+	for _, u := range upsert {
+		email := Email(u)
+		if _, present := existingEmails[email]; present {
+			continue
+		}
+		mu, err := buildMemoryUser(node, u)
+		if err != nil {
+			return err
+		}
+		if err := um.AddUser(ctx, mu); err != nil {
+			return fmt.Errorf("xray: AddUser %s: %w", email, err)
+		}
+		existingEmails[email] = struct{}{}
 	}
 
 	// 同步本地用户快照，供下次 Reload 复用（否则热更过的用户会在重建时丢失）。

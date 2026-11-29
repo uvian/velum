@@ -1,0 +1,13 @@
+.git
+.github
+bin/
+panel-plugin/
+docs/
+scripts/e2e/
+third_party/xray/*
+!third_party/xray/patches
+third_party/reality/*
+!third_party/reality/patches
+*.log
+.env
+config.yaml

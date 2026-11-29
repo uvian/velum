@@ -99,3 +99,64 @@ func TestAliasAllowPrivateTargets(t *testing.T) {
 		t.Fatal("allow_private_targets 未映射到 Kernel.AllowPrivateTargets")
 	}
 }
+
+func TestLoadFromEnvWithoutFile(t *testing.T) {
+	t.Setenv("XBOARD_API_HOST", "https://ui.example.com")
+	t.Setenv("XBOARD_API_KEY", "AR2uQpTT&Aw$aMkY#Uju")
+	t.Setenv("XBOARD_NODE_ID", "40")
+	t.Setenv("XBOARD_LOG_LEVEL", "warning")
+	t.Setenv("XBOARD_REALITY_ALLOW_LEGACY_X25519", "true")
+	t.Setenv("XBOARD_AUDIT_ENABLED", "true")
+	t.Setenv("XBOARD_AUDIT_FLUSH_EVERY_SEC", "15")
+
+	missing := filepath.Join(t.TempDir(), "does-not-exist.yaml")
+	c, err := Load(missing)
+	if err != nil {
+		t.Fatalf("Load from env failed: %v", err)
+	}
+	if c.Node.APIHost != "https://ui.example.com" || c.Node.NodeID != 40 || c.Node.APIKey != "AR2uQpTT&Aw$aMkY#Uju" {
+		t.Fatalf("unexpected node conf: %+v", c.Node)
+	}
+	if c.Log.Level != "warning" || !c.Kernel.RealityAllowLegacyX25519 || !c.Audit.Enabled || c.Audit.FlushEverySec != 15 {
+		t.Fatalf("unexpected flags: log=%+v kernel=%+v audit=%+v", c.Log, c.Kernel, c.Audit)
+	}
+}
+
+func TestLoadMachineModeFromEnv(t *testing.T) {
+	t.Setenv("XBOARD_MACHINE_ENABLED", "true")
+	t.Setenv("XBOARD_API_HOST", "https://ui.example.com")
+	t.Setenv("XBOARD_API_KEY", "secret-tok")
+	t.Setenv("XBOARD_MACHINE_ID", "5")
+	t.Setenv("XBOARD_NODE_IDS", "40, 41,42")
+
+	missing := filepath.Join(t.TempDir(), "no-config.yaml")
+	c, err := Load(missing)
+	if err != nil {
+		t.Fatalf("Load machine from env failed: %v", err)
+	}
+	if !c.Machine.Enabled || c.Machine.MachineID != 5 || c.Machine.Token != "secret-tok" || len(c.Machine.NodeIDs) != 3 {
+		t.Fatalf("unexpected machine conf: %+v", c.Machine)
+	}
+}
+
+func TestEnvOverridesYAML(t *testing.T) {
+	p := write(t, `
+node:
+  api_host: https://old.example.com
+  node_id: 1
+  api_key: old-key
+kernel:
+  xray: true
+  reality_allow_legacy_x25519: false
+`)
+	t.Setenv("XBOARD_REALITY_ALLOW_LEGACY_X25519", "true")
+	t.Setenv("XBOARD_AUDIT_ENABLED", "true")
+
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Node.NodeID != 1 || !c.Kernel.RealityAllowLegacyX25519 || !c.Audit.Enabled {
+		t.Fatalf("env override failed: node=%+v kernel=%+v audit=%+v", c.Node, c.Kernel, c.Audit)
+	}
+}
