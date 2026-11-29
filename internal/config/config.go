@@ -1,8 +1,10 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -124,28 +126,171 @@ func defaults() *Conf {
 	}
 }
 
-// Load 读取 YAML 并做最小校验。缺项填默认值，不向调用方索要信息。
+// Load 读取 YAML 并做最小校验；若未提供配置文件（或文件不存在）但设置了 XBOARD_API_HOST / API_HOST
+// 环境变量，则直接以纯环境变量模式启动（方便 Docker / docker-compose 零配置文件部署）。
 func Load(path string) (*Conf, error) {
 	c := defaults()
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open config: %w", err)
+	if strings.TrimSpace(path) != "" {
+		f, err := os.Open(path)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) || !hasEnvConfig() {
+				return nil, fmt.Errorf("open config: %w", err)
+			}
+		} else {
+			_ = f.Close()
+			v := viper.New()
+			v.SetConfigFile(path)
+			if err := v.ReadInConfig(); err != nil {
+				return nil, fmt.Errorf("read config: %w", err)
+			}
+			applyAliases(v)
+			if err := v.Unmarshal(c); err != nil {
+				return nil, fmt.Errorf("unmarshal config: %w", err)
+			}
+		}
 	}
-	defer f.Close()
-
-	v := viper.New()
-	v.SetConfigFile(path)
-	if err := v.ReadInConfig(); err != nil {
-		return nil, fmt.Errorf("read config: %w", err)
-	}
-	applyAliases(v)
-	if err := v.Unmarshal(c); err != nil {
-		return nil, fmt.Errorf("unmarshal config: %w", err)
+	if err := c.applyEnv(); err != nil {
+		return nil, err
 	}
 	if err := c.validate(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+func hasEnvConfig() bool {
+	return envFirst("XBOARD_API_HOST", "API_HOST") != ""
+}
+
+func envFirst(keys ...string) string {
+	for _, k := range keys {
+		if v, ok := os.LookupEnv(k); ok && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}
+
+func parseEnvBool(keys ...string) (bool, bool, error) {
+	raw := envFirst(keys...)
+	if raw == "" {
+		return false, false, nil
+	}
+	b, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, false, fmt.Errorf("invalid bool env %s=%q: %w", keys[0], raw, err)
+	}
+	return b, true, nil
+}
+
+func parseEnvInt(keys ...string) (int, bool, error) {
+	raw := envFirst(keys...)
+	if raw == "" {
+		return 0, false, nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return 0, false, fmt.Errorf("invalid int env %s=%q: %w", keys[0], raw, err)
+	}
+	return n, true, nil
+}
+
+func (c *Conf) applyEnv() error {
+	if v := envFirst("XBOARD_LOG_LEVEL", "LOG_LEVEL"); v != "" {
+		c.Log.Level = v
+	}
+	if v := envFirst("XBOARD_API_LISTEN"); v != "" {
+		c.API.Listen = v
+	}
+	if b, ok, err := parseEnvBool("XBOARD_MACHINE_ENABLED"); err != nil {
+		return err
+	} else if ok {
+		c.Machine.Enabled = b
+	}
+
+	host := envFirst("XBOARD_API_HOST", "API_HOST")
+	key := envFirst("XBOARD_API_KEY", "API_KEY", "XBOARD_TOKEN", "SERVER_TOKEN")
+	if c.Machine.Enabled {
+		if host != "" {
+			c.Machine.APIHost = host
+		}
+		if key != "" {
+			c.Machine.Token = key
+		}
+		if n, ok, err := parseEnvInt("XBOARD_MACHINE_ID", "MACHINE_ID"); err != nil {
+			return err
+		} else if ok {
+			c.Machine.MachineID = n
+		}
+		if raw := envFirst("XBOARD_NODE_IDS", "NODE_IDS"); raw != "" {
+			parts := strings.Split(raw, ",")
+			ids := make([]int, 0, len(parts))
+			for _, p := range parts {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				id, err := strconv.Atoi(p)
+				if err != nil {
+					return fmt.Errorf("invalid XBOARD_NODE_IDS entry %q: %w", p, err)
+				}
+				ids = append(ids, id)
+			}
+			c.Machine.NodeIDs = ids
+		}
+	} else {
+		if host != "" {
+			c.Node.APIHost = host
+		}
+		if key != "" {
+			c.Node.APIKey = key
+		}
+		if n, ok, err := parseEnvInt("XBOARD_NODE_ID", "NODE_ID"); err != nil {
+			return err
+		} else if ok {
+			c.Node.NodeID = n
+		}
+	}
+
+	if n, ok, err := parseEnvInt("XBOARD_PULL_EVERY"); err != nil {
+		return err
+	} else if ok {
+		c.Node.PullEvery = n
+	}
+	if b, ok, err := parseEnvBool("XBOARD_REALITY_ALLOW_LEGACY_X25519"); err != nil {
+		return err
+	} else if ok {
+		c.Kernel.RealityAllowLegacyX25519 = b
+	}
+	if b, ok, err := parseEnvBool("XBOARD_ALLOW_PRIVATE_TARGETS"); err != nil {
+		return err
+	} else if ok {
+		c.Kernel.AllowPrivateTargets = b
+	}
+	if b, ok, err := parseEnvBool("XBOARD_SNIFFING"); err != nil {
+		return err
+	} else if ok {
+		c.Kernel.Sniffing = b
+	}
+	if b, ok, err := parseEnvBool("XBOARD_AUDIT_ENABLED"); err != nil {
+		return err
+	} else if ok {
+		c.Audit.Enabled = b
+	}
+	if b, ok, err := parseEnvBool("XBOARD_AUDIT_REPORT_TO_PANEL"); err != nil {
+		return err
+	} else if ok {
+		c.Audit.ReportToPanel = b
+	}
+	if v := envFirst("XBOARD_AUDIT_LOCAL_FILE"); v != "" {
+		c.Audit.LocalFile = v
+	}
+	if n, ok, err := parseEnvInt("XBOARD_AUDIT_FLUSH_EVERY_SEC"); err != nil {
+		return err
+	} else if ok {
+		c.Audit.FlushEverySec = n
+	}
+	return nil
 }
 
 func (c *Conf) validate() error {
