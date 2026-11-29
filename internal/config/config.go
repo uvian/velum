@@ -16,6 +16,8 @@ type Conf struct {
 	Machine MachineConf `mapstructure:"Machine"`
 	API     APIConf     `mapstructure:"API"`
 	Kernel  KernelConf  `mapstructure:"Kernel"`
+	Gate    GateConf    `mapstructure:"Gate"`
+	Audit   AuditConf   `mapstructure:"Audit"`
 }
 
 type LogConf struct {
@@ -52,21 +54,51 @@ type APIConf struct {
 
 type KernelConf struct {
 	// Xray 用于 vless/vmess/trojan/ss2022 与 REALITY/xhttp；
-	// sing-box 用于 anytls/tuic/hysteria2。二者可同时启用。
+	// sing-box 用于 anytls/tuic/hysteria2（默认关闭）。
 	Xray    bool `mapstructure:"Xray"`
 	Singbox bool `mapstructure:"Singbox"`
 	// SingboxBinary / SingboxDir：sing-box 走子进程（不是库），这两个是它的可执行文件与工作目录。
 	SingboxBinary string `mapstructure:"SingboxBinary"`
 	SingboxDir    string `mapstructure:"SingboxDir"`
 	// AllowPrivateTargets 放行「客户端 → 节点 → 内网/回环」这类目标。
-	// 默认 false：xray v26 的 freedom 出站对 vless/vmess/trojan/ss 入站内置了禁止私网目标的规则，
-	// 这也是防 SSRF 的最后一道闸；确实需要访问内网（自建监控、内网 API）再打开。
+	// 默认 false：防 SSRF 的最后一道闸；确实需要访问内网（自建监控、内网 API）再打开。
 	AllowPrivateTargets bool `mapstructure:"AllowPrivateTargets"`
 
 	// StrictClientVer 把「面板下发的 REALITY minClientVer 会打死 mihomo 系客户端」
-	// 从告警升级为启动失败。默认 false：门禁本身是正当的防降级手段，
-	// 不满足时服务端只是静默回落 dest，所以默认用一条 WARN 提醒，而不是禁止下发。
+	// 从告警升级为启动失败。默认 false（只告警）。
 	StrictClientVer bool `mapstructure:"StrictClientVer"`
+
+	// RealityAllowLegacyX25519 控制是否允许未携带 X25519MLKEM768 的客户端回退独立 X25519。
+	// 默认 false（严格对齐上游 XTLS/REALITY，配合面板 AccessAudit 插件自动为新版 Mihomo 注入 support-x25519mlkem768）。
+	// 迁移过渡期可临时设为 true，防止尚未刷新订阅的客户端断连。
+	RealityAllowLegacyX25519 bool `mapstructure:"RealityAllowLegacyX25519"`
+
+	// Sniffing 开启 inbound 的 http/tls/quic 域名嗅探（RouteOnly=true，不篡改目标 IP）。
+	// 开启 Audit.Enabled 时会自动启用嗅探以还原访问域名。
+	Sniffing bool `mapstructure:"Sniffing"`
+}
+
+// GateConf 控制设备数限制与防激增参数。
+type GateConf struct {
+	// IPv6PrefixLen 将 IPv6 客户端源地址按前缀聚合为一台设备（默认 64，防止 RFC 8981 隐私地址轮换造成设备数暴涨）。
+	IPv6PrefixLen int `mapstructure:"IPv6PrefixLen"`
+	// IdleGraceSec 某 IP 所有连接关闭后保留在线状态的短宽限期（秒，默认 30）。
+	IdleGraceSec int `mapstructure:"IdleGraceSec"`
+	// IdleEvictSec 达到设备上限且新 IP 接入时，空闲超过该秒数的无活跃连接旧 IP 可被 LRU 驱逐（秒，默认 15）。
+	IdleEvictSec int `mapstructure:"IdleEvictSec"`
+	// SyncRemoteDevices 是否融合面板 WS 推来的跨节点 sync.devices 快照（默认 true）。
+	SyncRemoteDevices bool `mapstructure:"SyncRemoteDevices"`
+}
+
+// AuditConf 控制节点侧分用户访问审计采集与上报。
+type AuditConf struct {
+	Enabled       bool   `mapstructure:"Enabled"`       // 总开关（默认 false，建议配合 Xboard AccessAudit 插件开启）
+	ReportToPanel bool   `mapstructure:"ReportToPanel"` // 是否批量 gzip 上报到 Xboard 插件 API（默认 true）
+	ReportPath    string `mapstructure:"ReportPath"`    // 默认 /api/v2/plugin/access-audit/report
+	FlushEverySec int    `mapstructure:"FlushEverySec"` // 聚合上报间隔秒数（默认 30，下限 5）
+	MaxBatch      int    `mapstructure:"MaxBatch"`      // 单批最大记录数（默认 500）
+	LocalFile     string `mapstructure:"LocalFile"`     // 可选本地滚动 JSONL 日志路径（空则不写盘）
+	LocalMaxMB    int    `mapstructure:"LocalMaxMB"`    // 本地 JSONL 单文件上限 MB（默认 10）
 }
 
 func defaults() *Conf {
@@ -75,6 +107,20 @@ func defaults() *Conf {
 		Node:   NodeConf{Timeout: 15, Retry: 3, PullEvery: 60},
 		API:    APIConf{Listen: "127.0.0.1:8090", Metrics: true},
 		Kernel: KernelConf{Xray: true, SingboxBinary: "sing-box", SingboxDir: "run/singbox"},
+		Gate: GateConf{
+			IPv6PrefixLen:     64,
+			IdleGraceSec:      30,
+			IdleEvictSec:      15,
+			SyncRemoteDevices: true,
+		},
+		Audit: AuditConf{
+			Enabled:       false,
+			ReportToPanel: true,
+			ReportPath:    "/api/v2/plugin/access-audit/report",
+			FlushEverySec: 30,
+			MaxBatch:      500,
+			LocalMaxMB:    10,
+		},
 	}
 }
 
@@ -129,6 +175,27 @@ func (c *Conf) validate() error {
 	if c.Node.PullEvery <= 0 {
 		c.Node.PullEvery = 60
 	}
+	if c.Gate.IPv6PrefixLen <= 0 || c.Gate.IPv6PrefixLen > 128 {
+		c.Gate.IPv6PrefixLen = 64
+	}
+	if c.Gate.IdleGraceSec <= 0 {
+		c.Gate.IdleGraceSec = 30
+	}
+	if c.Gate.IdleEvictSec <= 0 {
+		c.Gate.IdleEvictSec = 15
+	}
+	if c.Audit.FlushEverySec <= 0 {
+		c.Audit.FlushEverySec = 30
+	}
+	if c.Audit.MaxBatch <= 0 {
+		c.Audit.MaxBatch = 500
+	}
+	if c.Audit.LocalMaxMB <= 0 {
+		c.Audit.LocalMaxMB = 10
+	}
+	if strings.TrimSpace(c.Audit.ReportPath) == "" {
+		c.Audit.ReportPath = "/api/v2/plugin/access-audit/report"
+	}
 	return nil
 }
 
@@ -139,29 +206,42 @@ func (c *Conf) Timeout() time.Duration { return time.Duration(c.Node.Timeout) * 
 // 用户大多按 YAML 习惯写 api_host，而 mapstructure tag 是 ApiHost；
 // viper 的 key 是小写但不做下划线折叠，所以这里显式搬一次。
 var aliases = map[string]string{
-	"log.level":                    "Log.Level",
-	"log.output":                   "Log.Output",
-	"node.api_host":                "Node.ApiHost",
-	"node.node_id":                 "Node.NodeID",
-	"node.api_key":                 "Node.ApiKey",
-	"node.timeout":                 "Node.Timeout",
-	"node.retry":                   "Node.Retry",
-	"node.pull_every":              "Node.PullEvery",
-	"node.ws_insecure":             "Node.WsInsecure",
-	"machine.enabled":              "Machine.Enabled",
-	"machine.api_host":             "Machine.ApiHost",
-	"machine.machine_id":           "Machine.MachineID",
-	"machine.node_ids":             "Machine.NodeIDs",
-	"machine.token":                "Machine.Token",
-	"machine.ws_insecure":          "Machine.WSInsecure",
-	"api.listen":                   "API.Listen",
-	"api.metrics":                  "API.Metrics",
-	"kernel.xray":                  "Kernel.Xray",
-	"kernel.singbox":               "Kernel.Singbox",
-	"kernel.singbox_binary":        "Kernel.SingboxBinary",
-	"kernel.singbox_dir":           "Kernel.SingboxDir",
-	"kernel.allow_private_targets": "Kernel.AllowPrivateTargets",
-	"kernel.strict_client_ver":     "Kernel.StrictClientVer",
+	"log.level":                          "Log.Level",
+	"log.output":                         "Log.Output",
+	"node.api_host":                      "Node.ApiHost",
+	"node.node_id":                       "Node.NodeID",
+	"node.api_key":                       "Node.ApiKey",
+	"node.timeout":                       "Node.Timeout",
+	"node.retry":                         "Node.Retry",
+	"node.pull_every":                    "Node.PullEvery",
+	"node.ws_insecure":                   "Node.WsInsecure",
+	"machine.enabled":                    "Machine.Enabled",
+	"machine.api_host":                   "Machine.ApiHost",
+	"machine.machine_id":                 "Machine.MachineID",
+	"machine.node_ids":                   "Machine.NodeIDs",
+	"machine.token":                      "Machine.Token",
+	"machine.ws_insecure":                "Machine.WSInsecure",
+	"api.listen":                         "API.Listen",
+	"api.metrics":                        "API.Metrics",
+	"kernel.xray":                        "Kernel.Xray",
+	"kernel.singbox":                     "Kernel.Singbox",
+	"kernel.singbox_binary":              "Kernel.SingboxBinary",
+	"kernel.singbox_dir":                 "Kernel.SingboxDir",
+	"kernel.allow_private_targets":       "Kernel.AllowPrivateTargets",
+	"kernel.strict_client_ver":           "Kernel.StrictClientVer",
+	"kernel.reality_allow_legacy_x25519": "Kernel.RealityAllowLegacyX25519",
+	"kernel.sniffing":                    "Kernel.Sniffing",
+	"gate.ipv6_prefix_len":               "Gate.IPv6PrefixLen",
+	"gate.idle_grace_sec":                "Gate.IdleGraceSec",
+	"gate.idle_evict_sec":                "Gate.IdleEvictSec",
+	"gate.sync_remote_devices":           "Gate.SyncRemoteDevices",
+	"audit.enabled":                      "Audit.Enabled",
+	"audit.report_to_panel":              "Audit.ReportToPanel",
+	"audit.report_path":                  "Audit.ReportPath",
+	"audit.flush_every_sec":              "Audit.FlushEverySec",
+	"audit.max_batch":                    "Audit.MaxBatch",
+	"audit.local_file":                   "Audit.LocalFile",
+	"audit.local_max_mb":                 "Audit.LocalMaxMB",
 }
 
 func applyAliases(v *viper.Viper) {

@@ -1,0 +1,78 @@
+name: upstream-watch
+
+# 每周自动检查 XTLS/Xray-core 最新 Release；发现新版本时自动执行：
+#   1) scripts/bump-xray.sh 重放补丁 + 验证
+#   2) govulncheck 安全漏洞扫描
+#   3) 自动提 PR（或补丁冲突时提告警 Issue）
+on:
+  schedule:
+    - cron: "0 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      xray_version:
+        description: "指定 Xray-core tag（留空则自动取最新 Release）"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  check-and-bump:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.x"
+
+      - name: Detect latest Xray-core tag
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          CUR=$(awk -F'= ' '/^XRAY_VERSION \?=/ {print $2; exit}' Makefile)
+          WANT="${{ github.event.inputs.xray_version }}"
+          if [ -z "$WANT" ]; then
+            WANT=$(gh api repos/XTLS/Xray-core/releases/latest --jq .tag_name)
+          fi
+          echo "current=$CUR" >> "$GITHUB_OUTPUT"
+          echo "latest=$WANT" >> "$GITHUB_OUTPUT"
+          if [ "$CUR" = "$WANT" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Current=$CUR Latest=$WANT"
+
+      - name: Bump Xray-core & verify patches
+        if: steps.ver.outputs.changed == 'true'
+        run: |
+          bash scripts/bump-xray.sh "${{ steps.ver.outputs.latest }}"
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./cmd/... ./internal/...
+
+      - name: Open upgrade PR
+        if: steps.ver.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          NEW="${{ steps.ver.outputs.latest }}"
+          CUR="${{ steps.ver.outputs.current }}"
+          BR="chore/bump-xray-${NEW}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BR"
+          git add Makefile go.mod go.sum
+          git commit -m "chore(kernel): bump Xray-core ${CUR} -> ${NEW}"
+          git push -u origin "$BR" --force
+          BODY=$(printf 'Automated upstream upgrade from `%s` to `%s`.\n\n- `scripts/bump-xray.sh %s`: passed\n- `third_party/{xray,reality}/patches/*.patch`: applied cleanly\n- `go test -race ./...` & `govulncheck`: passed\n\n请触发 `e2e` 工作流复验后再合并。' "$CUR" "$NEW" "$NEW")
+          gh pr list --head "$BR" --json number --jq '.[0].number' | grep -q . || \
+            gh pr create --base main --head "$BR" \
+              --title "chore(kernel): upgrade Xray-core to ${NEW}" \
+              --body "$BODY"

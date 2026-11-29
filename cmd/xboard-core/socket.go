@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/xboard-ng/xboard-core/internal/panel"
@@ -180,9 +181,20 @@ func (r *runner) onEvent(ctx context.Context, c *wsclient.Conn, raw []byte) erro
 		return r.applyDelta(ctx, p.Action, p.Users)
 
 	case panel.EventSyncDevices:
-		// 面板推的是"它记的在线设备"。本节点自己就是设备状态的来源（gate 按连接记 IP），
-		// 拿面板的回灌会和自己看到的打架，所以只记 debug。
-		slog.Debug("ws sync.devices ignored (gate owns device state)")
+		if !r.cfg.Gate.SyncRemoteDevices {
+			slog.Debug("ws sync.devices ignored by config")
+			return nil
+		}
+		r.applyMu.Lock()
+		node := r.node
+		r.applyMu.Unlock()
+		if node == nil {
+			return nil
+		}
+		devices := parseSyncDevices(ev.Data)
+		if len(devices) > 0 {
+			r.gate.SyncRemoteDevices(node.Tag, devices)
+		}
 		return nil
 
 	case "sync.nodes":
@@ -329,4 +341,34 @@ func mergeUUID(incoming, existing string) string {
 		return incoming
 	}
 	return existing
+}
+
+// parseSyncDevices 兼容 Xboard sync.devices 的 {"users":{"1":["ip"]}} / {"devices":{"1":["ip"]}} 两种写法。
+func parseSyncDevices(raw json.RawMessage) map[int][]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var env struct {
+		Users   map[string][]string `json:"users"`
+		Devices map[string][]string `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return nil
+	}
+	src := env.Users
+	if len(src) == 0 {
+		src = env.Devices
+	}
+	if len(src) == 0 {
+		return nil
+	}
+	out := make(map[int][]string, len(src))
+	for k, ips := range src {
+		uid, err := strconv.Atoi(k)
+		if err != nil || uid <= 0 {
+			continue
+		}
+		out[uid] = ips
+	}
+	return out
 }

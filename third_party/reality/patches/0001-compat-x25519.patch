@@ -1,0 +1,59 @@
+diff --git a/compat.go b/compat.go
+new file mode 100644
+index 0000000..1ade0d5
+--- /dev/null
++++ b/compat.go
+@@ -0,0 +1,11 @@
++package reality
++
++import "sync/atomic"
++
++// allowLegacyX25519 控制是否允许未携带 X25519MLKEM768 的客户端回退使用独立 X25519。
++// 默认 false（100% 保持上游 XTLS/REALITY 原生严格抗检测行为）；
++// 开启 true 时优先使用 X25519MLKEM768，缺失时按 wyx2685/REALITY 极简逻辑回退到 X25519。
++var allowLegacyX25519 atomic.Bool
++
++func SetAllowLegacyX25519(v bool) { allowLegacyX25519.Store(v) }
++func AllowLegacyX25519() bool     { return allowLegacyX25519.Load() }
+diff --git a/tls.go b/tls.go
+index 51decd7..44958e4 100644
+--- a/tls.go
++++ b/tls.go
+@@ -213,26 +213,30 @@ func Server(ctx context.Context, conn net.Conn, config *Config) (*Conn, error) {
+ 				break
+ 			}
+ 			var peerPub, peerPub2 []byte
++			invalidKeyShare := false
++			allowLegacy := allowLegacyX25519.Load()
+ 			for _, keyShare := range hs.clientHello.keyShares {
+ 				if keyShare.group == X25519MLKEM768 && len(keyShare.data) == mlkem.EncapsulationKeySize768+32 {
+ 					if peerPub2 != nil {
+-						peerPub2 = nil // ensure fail
+-						break          // ensure once
++						invalidKeyShare = true // ensure fail
++						break                  // ensure once
+ 					}
+ 					peerPub2 = keyShare.data[mlkem.EncapsulationKeySize768:]
+ 					continue // fast continue
+ 				}
+ 				if keyShare.group == X25519 && len(keyShare.data) == 32 {
+ 					if peerPub != nil {
+-						peerPub2 = nil // ensure fail
+-						break          // ensure once
++						invalidKeyShare = true // ensure fail
++						break                  // ensure once
+ 					}
+ 					peerPub = keyShare.data
+-					break // ensure order
++					if !allowLegacy {
++						break // ensure order in strict mode
++					}
+ 				}
+ 			}
+-			if peerPub2 == nil {
+-				break // reject outdated/strange Client Hello that doesn't have X25519MLKEM768 before optional X25519
++			if invalidKeyShare || (!allowLegacy && peerPub2 == nil) || (allowLegacy && peerPub == nil && peerPub2 == nil) {
++				break // reject invalid Client Hello (or missing X25519MLKEM768 in strict mode)
+ 			}
+ 			if peerPub == nil {
+ 				peerPub = peerPub2 // secondary choice: X25519 in X25519MLKEM768

@@ -15,25 +15,36 @@ jobs:
         with:
           go-version: "1.27.x"
 
-      - name: vendor Xray-core + apply patches
+      - name: vendor Xray-core + REALITY & apply patches
         run: make vendor
 
       - name: gofmt (fail on diff)
         run: |
-          out=$(gofmt -l . | grep -v '^third_party/' || true)
+          out=$(gofmt -l cmd internal || true)
           if [ -n "$out" ]; then echo "$out"; exit 1; fi
 
       - name: vet
-        run: go vet ./...
+        run: go vet ./cmd/... ./internal/...
 
-      - name: test
-        run: go test ./...
+      - name: test (-race)
+        run: go test -race ./...
 
-      - name: upstream dispatcher tests (补丁不能破坏数据面)
-        run: cd third_party/xray && go test ./app/dispatcher/... ./app/usergate/...
+      - name: upstream dispatcher & usergate tests (-race)
+        run: cd third_party/xray && go test -race ./app/dispatcher/... ./app/usergate/...
 
-      - name: build
-        run: make build
+      - name: govulncheck (Go CVE gate)
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./cmd/... ./internal/...
 
-      - name: patch series still applies to declared baseline
-        run: make verify
+      - name: build & verify
+        run: bash scripts/verify.sh
+
+  php-plugin-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: lint AccessAudit PHP plugin
+        run: |
+          find panel-plugin/AccessAudit -name '*.php' -print0 | xargs -0 -n1 php -l
+          python3 -m json.tool panel-plugin/AccessAudit/config.json >/dev/null

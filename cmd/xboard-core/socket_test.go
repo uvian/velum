@@ -185,3 +185,16 @@ func TestSupervisorReconcileDropsStale(t *testing.T) {
 	}
 	sup.stopAll()
 }
+
+func TestOnEventSyncDevicesWhenEnabled(t *testing.T) {
+	r, g, _ := testRunner(t, []panel.UserInfo{{ID: 1, UUID: "uuid-1", DeviceLimit: 1}})
+	r.cfg.Gate.SyncRemoteDevices = true
+	raw := `{"event":"sync.devices","data":{"users":{"1":["20.0.0.1"]}}}`
+	if err := r.onEvent(context.Background(), nil, []byte(raw)); err != nil {
+		t.Fatalf("onEvent sync.devices: %v", err)
+	}
+	// 他节点已占用 1 台名额（20.0.0.1），本节点新 IP 应触发 ErrDeviceLimit。
+	if err := g.Admit(context.Background(), "node-7", "1.uuid-1", "30.0.0.1"); err != gate.ErrDeviceLimit {
+		t.Fatalf("expected ErrDeviceLimit from remote device sync, got %v", err)
+	}
+}

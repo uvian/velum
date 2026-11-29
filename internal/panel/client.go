@@ -1,6 +1,8 @@
 package panel
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -51,10 +53,13 @@ func New(base string, nodeID int, token string, timeout time.Duration) *Client {
 
 // NewMachine 返回机器模式客户端（一个 token 带多个节点）。
 func NewMachine(base, machineID string, nodeID int, token string, timeout time.Duration) *Client {
-	c := New(base, 0, token, timeout)
+	c := New(base, nodeID, token, timeout)
 	c.machid = machineID
 	return c
 }
+
+// NodeID 返回该客户端绑定的面板节点 ID。
+func (c *Client) NodeID() int { return c.node }
 
 func (c *Client) query() map[string]string {
 	// 面板 V2 中间件除 handshake 外都要求 node_id；machine_id 只是额外的机器身份。
@@ -126,6 +131,9 @@ func (c *Client) disableKeepAlive() {
 
 func (c *Client) Tag() string {
 	if c.machid != "" {
+		if c.node > 0 {
+			return "machine-" + c.machid + "-node-" + strconv.Itoa(c.node)
+		}
 		return "machine-" + c.machid
 	}
 	return "node-" + strconv.Itoa(c.node)
@@ -240,6 +248,48 @@ func (c *Client) Report(ctx context.Context, rep *Report) error {
 	}
 	if r.StatusCode() != http.StatusOK {
 		return fmt.Errorf("report: status %d body %s", r.StatusCode(), truncate(r.Body(), 256))
+	}
+	return nil
+}
+
+// ErrNotFound 表示面板未安装对应可选插件接口（HTTP 404）。
+var ErrNotFound = errors.New("panel endpoint not found (404)")
+
+// ReportAudit 把聚合后的分用户访问审计批次以 gzip JSON 上报给 Xboard AccessAudit 插件。
+// 复用现有 query 鉴权（token + node_id / machine_id），零新增密钥。
+func (c *Client) ReportAudit(ctx context.Context, reportPath string, records any) error {
+	if reportPath == "" {
+		reportPath = "/api/v2/plugin/access-audit/report"
+	}
+	payload, err := json.Marshal(map[string]any{"records": records})
+	if err != nil {
+		return fmt.Errorf("audit marshal: %w", err)
+	}
+	var gzBuf bytes.Buffer
+	gw := gzip.NewWriter(&gzBuf)
+	if _, err := gw.Write(payload); err != nil {
+		_ = gw.Close()
+		return fmt.Errorf("audit gzip: %w", err)
+	}
+	if err := gw.Close(); err != nil {
+		return fmt.Errorf("audit gzip close: %w", err)
+	}
+	body := gzBuf.Bytes()
+
+	r, err := c.do(ctx, http.MethodPost, reportPath, func(req *resty.Request) *resty.Request {
+		return req.
+			SetHeader("Content-Type", "application/json").
+			SetHeader("Content-Encoding", "gzip").
+			SetBody(body)
+	})
+	if err != nil {
+		return fmt.Errorf("POST audit: %w", redact(err))
+	}
+	if r.StatusCode() == http.StatusNotFound {
+		return ErrNotFound
+	}
+	if r.StatusCode() < 200 || r.StatusCode() >= 300 {
+		return fmt.Errorf("audit report: status %d body %s", r.StatusCode(), truncate(r.Body(), 256))
 	}
 	return nil
 }

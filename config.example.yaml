@@ -9,6 +9,8 @@ Node:
   Timeout: 15
   Retry: 3
   PullEvery: 60
+  # 面板 ws_url 用自签证书时才需要打开（默认 false）
+  WsInsecure: false
 
 # 机器模式（一台机器带多个节点）：把 Node 段留空，启用这一段
 Machine:
@@ -17,20 +19,40 @@ Machine:
   MachineID: 1
   Token: "<server_token>"
   NodeIDs: [1, 2, 3]
+  WsInsecure: false
 
 API:
-  Listen: 127.0.0.1:8090   # 只监听本机；对外抓取请走反代 + 鉴权
+  Listen: 127.0.0.1:8090   # 只监听本机；/healthz、/metrics、/audit/recent 对外请走反代 + 鉴权
   Metrics: true
 
 Kernel:
-  Xray: true       # vless/vmess/trojan/ss2022 + REALITY + xhttp
-  Singbox: false   # anytls/tuic/hysteria2（M1 接入）
-# 面板 ws_url 用自签证书时才需要（默认 false：配置下发链路里带 token，别全局放开校验）
-# Node: { WsInsecure: false }
-# sing-box 内核（anytls / tuic / hysteria2）走子进程，不走库：
-# Kernel:
-#   Xray: true
-#   Singbox: true
-#   SingboxBinary: sing-box
-#   SingboxDir: run/singbox
+  Xray: true       # vless/vmess/trojan/ss2022 + REALITY + xhttp（默认专注 Xray）
+  Singbox: false   # anytls/tuic/hysteria2（可选子进程，默认关闭）
+  # 是否放行私网/回环目标（默认 false 防 SSRF）
+  AllowPrivateTargets: false
+  # 面板下发过高 minClientVer 时是否拒绝启动（默认 false 仅告警）
+  StrictClientVer: false
+  # REALITY 兼容过渡开关：
+  #   false（推荐）：100% 对齐上游 XTLS/REALITY（要求客户端发 X25519MLKEM768，
+  #                 配合本仓库 panel-plugin/AccessAudit 插件自动为新版 Mihomo 注入 support-x25519mlkem768）。
+  #   true（过渡期）：优先 X25519MLKEM768，同时允许尚未刷新订阅的老客户端回退独立 X25519。
+  RealityAllowLegacyX25519: false
+  # 开启 http/tls/quic 域名嗅探（RouteOnly=true，不改写目标 IP）；Audit.Enabled=true 时自动启用
+  Sniffing: false
 
+# 设备数限制与防激增参数（解决 IPv6 隐私地址轮换、切网换 IP 与多节点幽灵残留）
+Gate:
+  IPv6PrefixLen: 64        # IPv6 按 /64 聚合为同一设备（128 表示不聚合）
+  IdleGraceSec: 30         # 连接全部关闭后保留在线状态的短宽限期（秒）
+  IdleEvictSec: 15         # 达到设备数上限时，允许 LRU 驱逐空闲超过该秒数的无连接旧 IP
+  SyncRemoteDevices: true  # 融合面板 WS 推来的跨节点 sync.devices 快照
+
+# 分用户访问日志审计（配合 Xboard 原生插件 panel-plugin/AccessAudit 使用）
+Audit:
+  Enabled: false
+  ReportToPanel: true
+  ReportPath: /api/v2/plugin/access-audit/report
+  FlushEverySec: 30
+  MaxBatch: 500
+  LocalFile: ""            # 可选：填写路径如 /var/log/xboard-core/audit.jsonl 则同时本地滚动落盘
+  LocalMaxMB: 10

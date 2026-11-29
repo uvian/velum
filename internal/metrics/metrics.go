@@ -18,6 +18,8 @@ type Registry struct {
 	Users          atomic.Int64
 	LastPullOK     atomic.Int64 // unix 秒
 	KernelRestarts atomic.Int64
+	AuditSent      atomic.Int64
+	AuditDropped   atomic.Int64
 }
 
 func New() *Registry { return &Registry{started: time.Now()} }
@@ -37,6 +39,8 @@ func (r *Registry) Handler() http.Handler {
 			{"xboard_core_users", "Users loaded in kernel.", r.Users.Load()},
 			{"xboard_core_last_pull_ok_timestamp", "Last successful panel pull.", r.LastPullOK.Load()},
 			{"xboard_core_kernel_restarts_total", "Kernel instance restarts.", r.KernelRestarts.Load()},
+			{"xboard_core_audit_sent_total", "Aggregated access audit records reported to panel.", r.AuditSent.Load()},
+			{"xboard_core_audit_dropped_total", "Access audit events or batches dropped under backpressure.", r.AuditDropped.Load()},
 		} {
 			fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", m.name, m.help, m.name, m.name, m.v)
 		}

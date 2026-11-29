@@ -7,6 +7,9 @@
 !/third_party/xray/README.md
 !/third_party/xray/patches/
 
+/third_party/reality/*
+!/third_party/reality/patches/
+
 # 本地配置与凭据
 /config.yaml
 /credentials*
