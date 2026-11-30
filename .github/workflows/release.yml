@@ -28,11 +28,13 @@ jobs:
           govulncheck ./cmd/... ./internal/...
 
       - name: build multi-arch static binaries
+        env:
+          VERSION: ${{ github.ref_name }}
         run: |
           mkdir -p dist
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
-              go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" \
+              go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -X main.version=${VERSION}" \
               -o "dist/xboard-core-linux-${arch}" ./cmd/xboard-core
           done
           tar -czf dist/xboard-plugin-AccessAudit.tar.gz -C panel-plugin AccessAudit

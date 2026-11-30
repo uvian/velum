@@ -63,9 +63,18 @@ mkdir -p "$E2E"/{logs,bin,node}
 say "0. 依赖"
 if command -v apt-get >/dev/null; then
   export DEBIAN_FRONTEND=noninteractive
-  apt-get update -qq
-  apt-get install -y -qq php-cli php-sqlite3 php-mbstring php-xml php-curl php-zip \
-      php-redis php-bcmath php-intl unzip curl sqlite3 redis-server git ca-certificates >/dev/null     || die "apt 安装失败（pcntl 已内建在 php-cli，不是独立包）"
+  apt_ok=0
+  for attempt in 1 2 3; do
+    if apt-get update -qq && apt-get install -y -qq --fix-missing \
+      php-cli php-sqlite3 php-mbstring php-xml php-curl php-zip \
+      php-redis php-bcmath php-intl unzip curl sqlite3 redis-server git ca-certificates >/dev/null; then
+      apt_ok=1
+      break
+    fi
+    echo "  apt 第 ${attempt}/3 次安装失败，5 秒后重试..."
+    sleep 5
+  done
+  [ "$apt_ok" = 1 ] || die "apt 连续 3 次安装失败（pcntl 已内建在 php-cli，不是独立包）"
   systemctl enable --now redis-server >/dev/null 2>&1 || (redis-server --daemonize yes && sleep 1)
 fi
 for c in php composer git curl sqlite3 python3; do command -v "$c" >/dev/null || die "缺 $c"; done
@@ -144,9 +153,11 @@ if (!App\Models\Plugin::where('code', 'access_audit')->exists()) {
 \$cfgSvc = app(App\Services\Plugin\PluginConfigService::class);
 \$cfgSvc->updateConfig('access_audit', [
   'enabled' => true,
+  'enable_admin_button' => true,
   'retention_days' => 14,
   'max_batch_size' => 1000,
   'violation_rules' => "*.bad.e2e.test\nkeyword:audit-bad",
+  'block_rules' => "*.blocked.e2e.test",
   'alert_telegram' => false,
   'inject_clash_mlkem768' => true,
 ]);
@@ -390,6 +401,7 @@ audit:
   enabled: true
   report_to_panel: true
   flush_every_sec: 5
+  block_sync_every_sec: 10
   local_file: "$E2E/logs/audit-node2.jsonl"
 YAML
   ( cd "$E2E/node"; "$E2E/bin/xboard-core" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & echo $! > "$E2E/node/node2.pid" )
@@ -639,6 +651,62 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
     ok "11c 管理员审计 API（flagged=1）与可视化看板（HTTP $DASH_CODE）均正常"
   else
     bad "11c 管理员审计接口/看板异常：dash=$DASH_CODE logs=$(echo "$LOGS_JSON" | head -c 200)"
+  fi
+
+  # 11d) 主动拦截闭环：规则下发（ETag/304）→ xboard-core Xray 路由阻断 → action=block 入库 + 指标校验
+  RULES_HDR="$E2E/logs/rules-headers.txt"
+  RULES_BODY=$(curl -sS -D "$RULES_HDR" --max-time 10 \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/rules?token=$TOKEN&node_id=2" || true)
+  RULES_ETAG=$(awk -F': ' 'tolower($1)=="etag"{gsub(/\r/,"",$2); print $2}' "$RULES_HDR" | tail -n 1)
+  RULES_304=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -H "If-None-Match: $RULES_ETAG" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/rules?token=$TOKEN&node_id=2" || true)
+  BLK_GOT=$(curl -sS --max-time 10 --socks5 127.0.0.1:$RCLI -H "Host: sub.blocked.e2e.test" \
+    "http://127.0.0.1:$PORT_ORIGIN/small.txt" || true)
+  BLK_LOG=""
+  for _ in $(seq 1 10); do
+    sleep 2
+    BLK_LOG=$(cd "$E2E/panel" && php -r '
+      require "vendor/autoload.php"; $a=require "bootstrap/app.php";
+      $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+      $row = Illuminate\Support\Facades\DB::table("v2_access_audit_logs")
+        ->where("user_id", '"$USER_ID"')
+        ->where("target_host", "sub.blocked.e2e.test")
+        ->where("action", "block")
+        ->first();
+      if ($row) echo $row->target_host.":".$row->action;
+    ' 2>/dev/null || true)
+    [ -n "$BLK_LOG" ] && break
+  done
+  NODE2_METRICS=$(curl -sS --max-time 5 "http://127.0.0.1:8092/metrics" || true)
+  if echo "$RULES_BODY" | grep -q "domain:blocked.e2e.test" \
+     && [ "$RULES_304" = "304" ] \
+     && ! echo "$BLK_GOT" | grep -q "hello-e2e" \
+     && [ "$BLK_LOG" = "sub.blocked.e2e.test:block" ] \
+     && echo "$NODE2_METRICS" | grep -q "xboard_core_audit_block_rules 1" \
+     && echo "$NODE2_METRICS" | grep -q "xboard_core_build_info"; then
+    ok "11d 主动拦截闭环通过：规则下发(ETag/304) → 节点阻断 sub.blocked.e2e.test → 入库 action=block + 指标完整"
+  else
+    bad "11d 主动拦截闭环异常：rules_304=$RULES_304 blk_got=${BLK_GOT:-<blocked>} blk_log=${BLK_LOG:-<empty>} rules_body=$(echo "$RULES_BODY" | head -c 160)"
+  fi
+
+  # 11e) Xboard 管理后台一键跳转看板注入 + 新版 stats timeline / blocked_rows 接口校验
+  ADMIN_PATH=$(cd "$E2E/panel" && php -r '
+    require "vendor/autoload.php"; $a=require "bootstrap/app.php";
+    $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    echo Plugin\AccessAudit\Middleware\InjectAdminEntryMiddleware::resolveAdminPath();
+  ' 2>/dev/null || true)
+  ADMIN_HTML=$(curl -sS --max-time 10 "http://127.0.0.1:$PORT_PANEL/$ADMIN_PATH" || true)
+  ENTRY_JS_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$PORT_PANEL/plugin/access-audit/admin-entry.js")
+  STATS_JSON=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/stats?hours=24&nocache=1" || true)
+  if echo "$ADMIN_HTML" | grep -q 'data-access-audit-entry="1"' \
+     && [ "$ENTRY_JS_CODE" = "200" ] \
+     && echo "$STATS_JSON" | grep -q '"timeline"' \
+     && echo "$STATS_JSON" | grep -q '"blocked_rows"' \
+     && echo "$STATS_JSON" | grep -q '"active_block_rules":1'; then
+    ok "11e Xboard 管理后台一键看板按钮注入（/$ADMIN_PATH）+ admin-entry.js(HTTP 200) + stats timeline/blocked_rows 全部通过"
+  else
+    bad "11e 后台入口注入或 stats 接口异常：admin_path=$ADMIN_PATH js=$ENTRY_JS_CODE stats=$(echo "$STATS_JSON" | head -c 220)"
   fi
 else
   skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"

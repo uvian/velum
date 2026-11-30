@@ -39,6 +39,8 @@ Kernel:
   RealityAllowLegacyX25519: false
   # 开启 http/tls/quic 域名嗅探（RouteOnly=true，不改写目标 IP）；Audit.Enabled=true 时自动启用
   Sniffing: false
+  # 默认 direct 出站域名解析策略（AsIs / UseIP / UseIPv4 / UseIPv6 / UseIPv4v6 / UseIPv6v4）
+  OutboundStrategy: AsIs
 
 # 设备数限制与防激增参数（解决 IPv6 隐私地址轮换、切网换 IP 与多节点幽灵残留）
 Gate:
@@ -47,11 +49,13 @@ Gate:
   IdleEvictSec: 15         # 达到设备数上限时，允许 LRU 驱逐空闲超过该秒数的无连接旧 IP
   SyncRemoteDevices: true  # 融合面板 WS 推来的跨节点 sync.devices 快照
 
-# 分用户访问日志审计（配合 Xboard 原生插件 panel-plugin/AccessAudit 使用）
+# 分用户访问日志审计与主动封禁联动（配合 Xboard 原生插件 panel-plugin/AccessAudit 使用）
 Audit:
   Enabled: false
   ReportToPanel: true
   ReportPath: /api/v2/plugin/access-audit/report
+  RulesPath: /api/v2/plugin/access-audit/rules
+  BlockSyncEverySec: 300   # 定时同步面板主动封禁规则的间隔秒数（带 ETag/304）
   FlushEverySec: 30
   MaxBatch: 500
   LocalFile: ""            # 可选：填写路径如 /var/log/xboard-core/audit.jsonl 则同时本地滚动落盘

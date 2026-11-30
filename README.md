@@ -59,8 +59,8 @@ internal/traffic/         # 每用户流量计数与上报
 internal/metrics/         # Prometheus 指标 + 健康检查 + /audit/recent
 third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（源码不入库）
 third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
-panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件（MariaDB 审计看板 + 零侵入 ClashMeta 注入）
-deploy/                   # 生产加固 systemd 服务文件
+panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件（shadcn 审计看板 + 后台一键入口 + 主动拦截规则下发 + ClashMeta 注入）
+deploy/                   # 生产加固 systemd 服务文件与 Grafana Prometheus 监控面板模板
 Dockerfile                # 多阶段与预编译双目标镜像定义（linux/amd64, linux/arm64）
 docker-compose.yml        # 开箱即用 host 网络模式 Compose 模板（配合 .env.example）
 scripts/                  # vendor / patches / verify / bump-xray / install(引导式+回滚) / linux-e2e

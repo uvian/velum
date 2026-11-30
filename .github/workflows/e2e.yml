@@ -17,6 +17,8 @@ on:
       - "third_party/xray/patches/**"
       - "third_party/reality/patches/**"
   push:
+    branches:
+      - main
     paths:
       - "scripts/e2e/**"
       - ".github/workflows/e2e.yml"
