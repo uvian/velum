@@ -14,7 +14,7 @@ type Kernel interface {
 	Name() string
 	Supported(protocol string) bool
 	Start(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo) error
-	Reload(ctx context.Context, node *panel.NodeConfig) error
+	Reload(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo) error
 	UpdateUsers(ctx context.Context, added, deleted, modified []panel.UserInfo) error
 	Close() error
 }

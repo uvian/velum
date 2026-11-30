@@ -312,3 +312,26 @@ func TestRateChangeCallback(t *testing.T) {
 		t.Fatalf("want node-clamped callback rate %d, got %d", 20*mbps, gotRate)
 	}
 }
+
+func TestRemoveNode(t *testing.T) {
+	g := New()
+	defer g.Close()
+	var resetCalled bool
+	g.OnRateChange(func(tag, email string, bps int64) {
+		if tag == "node-rm" && email == emailOf(1) && bps == 0 {
+			resetCalled = true
+		}
+	})
+	g.SetNodeLimit("node-rm", 50)
+	g.LoadUsers("node-rm", []User{mkUser(1, 2, 10)})
+	if err := g.Admit(context.Background(), "node-rm", emailOf(1), "10.0.0.1"); err != nil {
+		t.Fatalf("admit before remove: %v", err)
+	}
+	g.RemoveNode("node-rm")
+	if !resetCalled {
+		t.Fatal("expected RemoveNode to trigger rate reset callback")
+	}
+	if err := g.Admit(context.Background(), "node-rm", emailOf(1), "10.0.0.1"); err != ErrUnknownUser {
+		t.Fatalf("expected ErrUnknownUser after RemoveNode, got %v", err)
+	}
+}

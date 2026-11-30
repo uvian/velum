@@ -78,6 +78,10 @@ type KernelConf struct {
 	// Sniffing 开启 inbound 的 http/tls/quic 域名嗅探（RouteOnly=true，不篡改目标 IP）。
 	// 开启 Audit.Enabled 时会自动启用嗅探以还原访问域名。
 	Sniffing bool `mapstructure:"Sniffing"`
+
+	// OutboundStrategy 控制默认 direct 出站的域名解析策略（AsIs / UseIP / UseIPv4 / UseIPv6 / UseIPv4v6 / UseIPv6v4）。
+	// 默认 AsIs：让 Go net.Dialer（Happy Eyeballs v2）自适应纯 IPv4 / 双栈宿主机。
+	OutboundStrategy string `mapstructure:"OutboundStrategy"`
 }
 
 // GateConf 控制设备数限制与防激增参数。
@@ -92,15 +96,17 @@ type GateConf struct {
 	SyncRemoteDevices bool `mapstructure:"SyncRemoteDevices"`
 }
 
-// AuditConf 控制节点侧分用户访问审计采集与上报。
+// AuditConf 控制节点侧分用户访问审计采集、上报与主动封禁规则同步。
 type AuditConf struct {
-	Enabled       bool   `mapstructure:"Enabled"`       // 总开关（默认 false，建议配合 Xboard AccessAudit 插件开启）
-	ReportToPanel bool   `mapstructure:"ReportToPanel"` // 是否批量 gzip 上报到 Xboard 插件 API（默认 true）
-	ReportPath    string `mapstructure:"ReportPath"`    // 默认 /api/v2/plugin/access-audit/report
-	FlushEverySec int    `mapstructure:"FlushEverySec"` // 聚合上报间隔秒数（默认 30，下限 5）
-	MaxBatch      int    `mapstructure:"MaxBatch"`      // 单批最大记录数（默认 500）
-	LocalFile     string `mapstructure:"LocalFile"`     // 可选本地滚动 JSONL 日志路径（空则不写盘）
-	LocalMaxMB    int    `mapstructure:"LocalMaxMB"`    // 本地 JSONL 单文件上限 MB（默认 10）
+	Enabled           bool   `mapstructure:"Enabled"`           // 总开关（默认 false，建议配合 Xboard AccessAudit 插件开启）
+	ReportToPanel     bool   `mapstructure:"ReportToPanel"`     // 是否批量 gzip 上报到 Xboard 插件 API（默认 true）
+	ReportPath        string `mapstructure:"ReportPath"`        // 默认 /api/v2/plugin/access-audit/report
+	RulesPath         string `mapstructure:"RulesPath"`         // 默认 /api/v2/plugin/access-audit/rules
+	BlockSyncEverySec int    `mapstructure:"BlockSyncEverySec"` // 主动封禁规则同步周期秒数（默认 300，下限 5）
+	FlushEverySec     int    `mapstructure:"FlushEverySec"`     // 聚合上报间隔秒数（默认 30，下限 5）
+	MaxBatch          int    `mapstructure:"MaxBatch"`          // 单批最大记录数（默认 500）
+	LocalFile         string `mapstructure:"LocalFile"`         // 可选本地滚动 JSONL 日志路径（空则不写盘）
+	LocalMaxMB        int    `mapstructure:"LocalMaxMB"`        // 本地 JSONL 单文件上限 MB（默认 10）
 }
 
 func defaults() *Conf {
@@ -108,7 +114,7 @@ func defaults() *Conf {
 		Log:    LogConf{Level: "info"},
 		Node:   NodeConf{Timeout: 15, Retry: 3, PullEvery: 60},
 		API:    APIConf{Listen: "127.0.0.1:8090", Metrics: true},
-		Kernel: KernelConf{Xray: true, SingboxBinary: "sing-box", SingboxDir: "run/singbox"},
+		Kernel: KernelConf{Xray: true, SingboxBinary: "sing-box", SingboxDir: "run/singbox", OutboundStrategy: "AsIs"},
 		Gate: GateConf{
 			IPv6PrefixLen:     64,
 			IdleGraceSec:      30,
@@ -116,12 +122,14 @@ func defaults() *Conf {
 			SyncRemoteDevices: true,
 		},
 		Audit: AuditConf{
-			Enabled:       false,
-			ReportToPanel: true,
-			ReportPath:    "/api/v2/plugin/access-audit/report",
-			FlushEverySec: 30,
-			MaxBatch:      500,
-			LocalMaxMB:    10,
+			Enabled:           false,
+			ReportToPanel:     true,
+			ReportPath:        "/api/v2/plugin/access-audit/report",
+			RulesPath:         "/api/v2/plugin/access-audit/rules",
+			BlockSyncEverySec: 300,
+			FlushEverySec:     30,
+			MaxBatch:          500,
+			LocalMaxMB:        10,
 		},
 	}
 }
@@ -272,6 +280,9 @@ func (c *Conf) applyEnv() error {
 	} else if ok {
 		c.Kernel.Sniffing = b
 	}
+	if v := envFirst("XBOARD_OUTBOUND_STRATEGY"); v != "" {
+		c.Kernel.OutboundStrategy = v
+	}
 	if b, ok, err := parseEnvBool("XBOARD_AUDIT_ENABLED"); err != nil {
 		return err
 	} else if ok {
@@ -289,6 +300,11 @@ func (c *Conf) applyEnv() error {
 		return err
 	} else if ok {
 		c.Audit.FlushEverySec = n
+	}
+	if n, ok, err := parseEnvInt("XBOARD_AUDIT_BLOCK_SYNC_EVERY_SEC"); err != nil {
+		return err
+	} else if ok {
+		c.Audit.BlockSyncEverySec = n
 	}
 	return nil
 }
@@ -311,6 +327,22 @@ func (c *Conf) validate() error {
 	if !c.Kernel.Xray && !c.Kernel.Singbox {
 		return fmt.Errorf("at least one kernel must be enabled")
 	}
+	switch strings.ToLower(strings.TrimSpace(c.Kernel.OutboundStrategy)) {
+	case "", "asis":
+		c.Kernel.OutboundStrategy = "AsIs"
+	case "useip":
+		c.Kernel.OutboundStrategy = "UseIP"
+	case "useipv4":
+		c.Kernel.OutboundStrategy = "UseIPv4"
+	case "useipv6":
+		c.Kernel.OutboundStrategy = "UseIPv6"
+	case "useipv4v6":
+		c.Kernel.OutboundStrategy = "UseIPv4v6"
+	case "useipv6v4":
+		c.Kernel.OutboundStrategy = "UseIPv6v4"
+	default:
+		return fmt.Errorf("invalid Kernel.OutboundStrategy %q (allowed: AsIs, UseIP, UseIPv4, UseIPv6, UseIPv4v6, UseIPv6v4)", c.Kernel.OutboundStrategy)
+	}
 	if c.Node.Timeout <= 0 {
 		c.Node.Timeout = 15
 	}
@@ -332,6 +364,12 @@ func (c *Conf) validate() error {
 	if c.Audit.FlushEverySec <= 0 {
 		c.Audit.FlushEverySec = 30
 	}
+	if c.Audit.BlockSyncEverySec <= 0 {
+		c.Audit.BlockSyncEverySec = 300
+	}
+	if c.Audit.BlockSyncEverySec < 5 {
+		c.Audit.BlockSyncEverySec = 5
+	}
 	if c.Audit.MaxBatch <= 0 {
 		c.Audit.MaxBatch = 500
 	}
@@ -340,6 +378,9 @@ func (c *Conf) validate() error {
 	}
 	if strings.TrimSpace(c.Audit.ReportPath) == "" {
 		c.Audit.ReportPath = "/api/v2/plugin/access-audit/report"
+	}
+	if strings.TrimSpace(c.Audit.RulesPath) == "" {
+		c.Audit.RulesPath = "/api/v2/plugin/access-audit/rules"
 	}
 	return nil
 }
@@ -376,6 +417,7 @@ var aliases = map[string]string{
 	"kernel.strict_client_ver":           "Kernel.StrictClientVer",
 	"kernel.reality_allow_legacy_x25519": "Kernel.RealityAllowLegacyX25519",
 	"kernel.sniffing":                    "Kernel.Sniffing",
+	"kernel.outbound_strategy":           "Kernel.OutboundStrategy",
 	"gate.ipv6_prefix_len":               "Gate.IPv6PrefixLen",
 	"gate.idle_grace_sec":                "Gate.IdleGraceSec",
 	"gate.idle_evict_sec":                "Gate.IdleEvictSec",
@@ -383,6 +425,8 @@ var aliases = map[string]string{
 	"audit.enabled":                      "Audit.Enabled",
 	"audit.report_to_panel":              "Audit.ReportToPanel",
 	"audit.report_path":                  "Audit.ReportPath",
+	"audit.rules_path":                   "Audit.RulesPath",
+	"audit.block_sync_every_sec":         "Audit.BlockSyncEverySec",
 	"audit.flush_every_sec":              "Audit.FlushEverySec",
 	"audit.max_batch":                    "Audit.MaxBatch",
 	"audit.local_file":                   "Audit.LocalFile",

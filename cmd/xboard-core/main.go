@@ -30,7 +30,8 @@ import (
 	"github.com/xtls/xray-core/app/usergate"
 )
 
-const version = "0.2.0"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.2.0" 注入真实版本号。
+var version = "0.2.0"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -59,6 +60,10 @@ func run() error {
 	if hasArg("-smoke") {
 		return smoke()
 	}
+	if hasArg("-version") || hasArg("--version") {
+		fmt.Println(version)
+		return nil
+	}
 	cfgPath := configPath()
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
@@ -79,6 +84,7 @@ func run() error {
 	})
 	defer g.Close()
 	mx := metrics.New()
+	mx.SetVersion(version)
 	g.OnReject(func(error) { mx.GateRejects.Add(1) })
 	g.OnRateChange(xray.UpdateUserRate)
 
@@ -97,6 +103,8 @@ func run() error {
 		slog.Info("access audit enabled",
 			"report_to_panel", cfg.Audit.ReportToPanel,
 			"report_path", cfg.Audit.ReportPath,
+			"rules_path", cfg.Audit.RulesPath,
+			"block_sync_every_sec", cfg.Audit.BlockSyncEverySec,
 			"flush_every_sec", cfg.Audit.FlushEverySec,
 			"local_file", cfg.Audit.LocalFile)
 	}
@@ -110,7 +118,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 支持 SIGHUP 热重载日志级别与 REALITY 过渡兼容开关（不中断现有连接）。
+	// 支持 SIGHUP 热重载日志级别、出站策略与 REALITY 过渡兼容开关（不中断现有连接）。
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -128,6 +136,7 @@ func run() error {
 				applyRuntimeKnobs(next)
 				slog.Info("SIGHUP runtime config reloaded",
 					"log_level", next.Log.Level,
+					"outbound_strategy", next.Kernel.OutboundStrategy,
 					"reality_allow_legacy_x25519", next.Kernel.RealityAllowLegacyX25519)
 			}
 		}
@@ -141,6 +150,7 @@ func run() error {
 		baseCtx: ctx,
 		runners: map[int]*runner{},
 		cancels: map[int]context.CancelFunc{},
+		done:    map[int]chan struct{}{},
 	}
 	if cfg.Machine.Enabled {
 		// 面板可能在运行中改"这台机器管哪些节点"（sync.nodes），由 supervisor 增删。
@@ -174,13 +184,16 @@ func run() error {
 func applyRuntimeKnobs(cfg *config.Conf) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level(cfg.Log.Level)})))
 	xray.SetLogLevel(cfg.Log.Level)
+	xray.SetOutboundStrategy(cfg.Kernel.OutboundStrategy)
 	xray.SetAllowPrivateTargets(cfg.Kernel.AllowPrivateTargets)
 	singbox.SetAllowPrivateTargets(cfg.Kernel.AllowPrivateTargets)
 	xray.SetStrictClientVer(cfg.Kernel.StrictClientVer)
 	xray.SetRealityAllowLegacyX25519(cfg.Kernel.RealityAllowLegacyX25519)
 	xray.SetSniffing(cfg.Kernel.Sniffing || cfg.Audit.Enabled)
-	slog.Info("xray reality handshake mode",
+	slog.Info("xray runtime knobs applied",
+		"version", version,
 		"allow_legacy_x25519", cfg.Kernel.RealityAllowLegacyX25519,
+		"outbound_strategy", cfg.Kernel.OutboundStrategy,
 		"sniffing", cfg.Kernel.Sniffing || cfg.Audit.Enabled)
 }
 
@@ -193,10 +206,12 @@ type supervisor struct {
 	metrics *metrics.Registry
 	baseCtx context.Context
 
-	mu      sync.Mutex
-	runners map[int]*runner
-	cancels map[int]context.CancelFunc
-	wg      sync.WaitGroup
+	reconcileMu sync.Mutex
+	mu          sync.Mutex
+	runners     map[int]*runner
+	cancels     map[int]context.CancelFunc
+	done        map[int]chan struct{}
+	wg          sync.WaitGroup
 }
 
 func (s *supervisor) spawn(key int, client *panel.Client) {
@@ -216,18 +231,35 @@ func (s *supervisor) spawn(key int, client *panel.Client) {
 		r.onNodes = s.reconcile
 	}
 	rctx, cancel := context.WithCancel(s.baseCtx)
+	doneCh := make(chan struct{})
 
 	s.mu.Lock()
+	if s.runners == nil {
+		s.runners = map[int]*runner{}
+	}
+	if s.cancels == nil {
+		s.cancels = map[int]context.CancelFunc{}
+	}
+	if s.done == nil {
+		s.done = map[int]chan struct{}{}
+	}
 	s.runners[key] = r
 	s.cancels[key] = cancel
+	s.done[key] = doneCh
 	s.mu.Unlock()
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer close(doneCh)
 		defer func() {
-			if s.audit != nil && client != nil {
-				s.audit.UnregisterNode(client.Tag())
+			if client != nil {
+				if s.audit != nil {
+					s.audit.UnregisterNode(client.Tag())
+				}
+				if s.gate != nil {
+					s.gate.RemoveNode(client.Tag())
+				}
 			}
 		}()
 		// handshake 可能慢（面板没起、证书不对），放 goroutine 里免得卡住 reconcile。
@@ -242,24 +274,35 @@ func (s *supervisor) spawn(key int, client *panel.Client) {
 func (s *supervisor) stop(key int) {
 	s.mu.Lock()
 	cancel := s.cancels[key]
+	doneCh := s.done[key]
 	delete(s.cancels, key)
 	delete(s.runners, key)
+	delete(s.done, key)
 	s.mu.Unlock()
 	if cancel != nil {
 		cancel() // loop 退出时会关内核并尽量冲刷最后一拍流量
+	}
+	if doneCh != nil {
+		// 等待旧 runner 彻底释放端口与 audit/gate 注册，防止同 key 快速重启时 UnregisterNode 误删新注册。
+		<-doneCh
 	}
 	slog.Info("runner stopped", "node", key)
 }
 
 func (s *supervisor) stopAll() {
 	s.mu.Lock()
-	keys := make([]int, 0, len(s.cancels))
-	for k := range s.cancels {
-		keys = append(keys, k)
+	cancels := make([]context.CancelFunc, 0, len(s.cancels))
+	for k, c := range s.cancels {
+		cancels = append(cancels, c)
+		delete(s.cancels, k)
+		delete(s.runners, k)
+		delete(s.done, k)
 	}
 	s.mu.Unlock()
-	for _, k := range keys {
-		s.stop(k)
+	for _, c := range cancels {
+		if c != nil {
+			c()
+		}
 	}
 }
 
@@ -270,11 +313,19 @@ func (s *supervisor) has(key int) bool {
 	return ok
 }
 
-// reconcile 让运行中的 runner 集合与面板下发的节点列表对齐。
+// reconcile 让运行中的 runner 集合与面板下发的节点列表对齐（互斥串行，防止并发 sync.nodes 重复拉起同节点）。
 func (s *supervisor) reconcile(_ context.Context, ids []int) {
+	s.reconcileMu.Lock()
+	defer s.reconcileMu.Unlock()
+
 	want := make(map[int]struct{}, len(ids))
+	dedupIDs := make([]int, 0, len(ids))
 	for _, id := range ids {
+		if _, dup := want[id]; dup {
+			continue
+		}
 		want[id] = struct{}{}
+		dedupIDs = append(dedupIDs, id)
 	}
 	s.mu.Lock()
 	current := make([]int, 0, len(s.runners))
@@ -288,7 +339,7 @@ func (s *supervisor) reconcile(_ context.Context, ids []int) {
 			s.stop(k)
 		}
 	}
-	for _, id := range ids {
+	for _, id := range dedupIDs {
 		if s.has(id) {
 			continue
 		}
@@ -360,6 +411,12 @@ type runner struct {
 	gateWarned bool
 	// lastAliveUIDs 记录上一拍报过在线设备的 uid；若本拍归零，显式上报 uid: [] 清除面板 Redis 残留。
 	lastAliveUIDs map[int]struct{}
+
+	// auditBlockRules / rulesBackoffUntil 保存从 AccessAudit 插件同步的主动封禁规则。
+	auditBlockRules   []string
+	rulesBackoffUntil time.Time
+	// lastProbeKey 记录上次探测的 REALITY tls_settings，变化时立即触发一次异步探活。
+	lastProbeKey string
 }
 
 // handshake 问面板要不要走 WS 推送。拿不到就纯轮询，正确性不受影响：
@@ -419,6 +476,22 @@ func (r *runner) loop(ctx context.Context) error {
 	reportTick := time.NewTicker(reportEvery(r.pull))
 	defer reportTick.Stop()
 
+	var rulesTickC <-chan time.Time
+	if r.cfg.Audit.Enabled && r.cfg.Audit.ReportToPanel {
+		every := time.Duration(r.cfg.Audit.BlockSyncEverySec) * time.Second
+		if every < 5*time.Second {
+			every = 300 * time.Second
+		}
+		rt := time.NewTicker(every)
+		defer rt.Stop()
+		rulesTickC = rt.C
+		// 启动首拍先拉一次主动封禁规则，让内核直接带着规则启动，避免多重启一次。
+		r.syncAuditRules(ctx, false)
+	}
+
+	probeTick := time.NewTicker(6 * time.Hour)
+	defer probeTick.Stop()
+
 	if err := r.pullOnce(ctx); err != nil {
 		slog.Warn("initial pull failed", "err", err)
 	}
@@ -445,6 +518,16 @@ func (r *runner) loop(ctx context.Context) error {
 				slog.Error("pull", "err", err)
 				r.metrics.ReloadErrors.Add(1)
 			}
+		case <-rulesTickC:
+			r.syncAuditRules(ctx, true)
+		case <-probeTick.C:
+			r.applyMu.Lock()
+			node := r.node
+			r.applyMu.Unlock()
+			if node != nil && node.TLS == panel.SecurityReality {
+				cp := *node
+				go r.probeReality(ctx, &cp)
+			}
 		case every := <-r.resched:
 			r.pull = every
 			tick.Reset(every)
@@ -466,6 +549,71 @@ func (r *runner) loop(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+func (r *runner) syncAuditRules(ctx context.Context, triggerReload bool) {
+	if r.client == nil || !r.cfg.Audit.Enabled || !r.cfg.Audit.ReportToPanel {
+		return
+	}
+	r.applyMu.Lock()
+	backoff := r.rulesBackoffUntil
+	r.applyMu.Unlock()
+	if !backoff.IsZero() && time.Now().Before(backoff) {
+		return
+	}
+	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	rules, changed, err := r.client.AuditRules(sctx, r.cfg.Audit.RulesPath)
+	cancel()
+	if err != nil {
+		if errors.Is(err, panel.ErrNotFound) {
+			r.applyMu.Lock()
+			r.rulesBackoffUntil = time.Now().Add(10 * time.Minute)
+			r.applyMu.Unlock()
+			slog.Debug("audit block rules endpoint not found on panel; backing off 10m")
+			return
+		}
+		slog.Warn("sync audit block rules failed", "err", err)
+		return
+	}
+
+	r.applyMu.Lock()
+	r.auditBlockRules = append([]string(nil), rules...)
+	r.metrics.AuditBlockRules.Store(int64(len(rules)))
+	curNode := r.node
+	r.applyMu.Unlock()
+
+	if changed {
+		slog.Info("audit block rules synced", "count", len(rules))
+		if triggerReload && curNode != nil {
+			if err := r.apply(ctx, curNode, nil, true); err != nil {
+				slog.Error("reload after audit block rules change failed", "err", err)
+				r.metrics.ReloadErrors.Add(1)
+			}
+		}
+	}
+}
+
+func (r *runner) probeReality(ctx context.Context, node *panel.NodeConfig) {
+	res := xray.ProbeRealityDest(ctx, node)
+	if !res.Applicable {
+		return
+	}
+	r.metrics.RealityDestRTTMs.Store(res.RTT.Milliseconds())
+	if res.OK {
+		r.metrics.RealityDestOK.Store(1)
+		if res.RTT > 500*time.Millisecond || res.ALPN != "h2" {
+			slog.Warn("REALITY dest health degraded", "tag", node.Tag, "dest", res.Dest,
+				"sni", res.ServerName, "rtt_ms", res.RTT.Milliseconds(), "alpn", res.ALPN, "detail", res.Detail)
+		} else {
+			slog.Info("REALITY dest health probe ok", "tag", node.Tag, "dest", res.Dest,
+				"sni", res.ServerName, "rtt_ms", res.RTT.Milliseconds(), "alpn", res.ALPN)
+		}
+		return
+	}
+	r.metrics.RealityDestOK.Store(0)
+	slog.Warn("REALITY dest health probe FAILED (camouflage target unreachable or TLS 1.3 broken)",
+		"tag", node.Tag, "dest", res.Dest, "sni", res.ServerName,
+		"rtt_ms", res.RTT.Milliseconds(), "detail", res.Detail)
 }
 
 func reportEvery(pull time.Duration) time.Duration {
@@ -503,12 +651,18 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		// 304：面板说用户没变，在 applyMu 保护下沿用最新本地快照。
 		users = r.users
 	}
-	r.applyPanelIntervals(node)
+	// 不拷改 panel.Client 内部缓存的 *NodeConfig：在浅拷贝上合并同步到的主动封禁规则。
+	nodeCopy := *node
+	nodeCopy.AuditBlockRules = append([]string(nil), r.auditBlockRules...)
+	node = &nodeCopy
 
-	if !changed && r.kernel != nil && sameUsers(r.users, users) {
+	r.applyPanelIntervals(node)
+	// 只要面板拉取/推送本身成功到达（含 HTTP 304 无变化），就必须刷新 LastPullOK，避免 Prometheus 存活告警误报。
+	r.metrics.LastPullOK.Store(time.Now().Unix())
+
+	if !changed && r.kernel != nil && sameUsers(r.users, users) && finger(r.node) == finger(node) && nodeUpMbps(r.node) == nodeUpMbps(node) {
 		return nil
 	}
-	r.metrics.LastPullOK.Store(time.Now().Unix())
 
 	k := r.kernel
 	if k == nil {
@@ -535,25 +689,35 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		}
 		r.metrics.Users.Store(int64(len(users)))
 		slog.Info("kernel started", "kernel", k.Name(), "protocol", node.Protocol,
-			"tag", node.Tag, "network", node.Network, "port", node.ServerPort, "users", len(users))
+			"tag", node.Tag, "network", node.Network, "port", node.ServerPort,
+			"users", len(users), "audit_block_rules", len(node.AuditBlockRules))
 		if len(users) == 0 {
 			slog.Warn("node has no users from panel; every connection will be rejected",
 				"node", node.Tag, "hint", "check group_ids / transfer_enable / expired_at / banned (note: vanilla Xboard requires non-NULL expired_at)")
 		}
+		r.maybeProbeRealityLocked(ctx, node)
 
 	case finger(r.node) != finger(node):
 		r.metrics.Reloads.Add(1)
 		r.gate.SetNodeLimit(node.Tag, nodeUpMbps(node))
 		r.gate.LoadUsers(node.Tag, toGateUsers(users))
-		if err := k.Reload(ctx, node); err != nil {
+		if err := k.Reload(ctx, node, users); err != nil {
 			return err
 		}
 		r.node = node
 		r.users = users
+		r.metrics.Users.Store(int64(len(users)))
 		r.metrics.KernelRestarts.Add(1)
-		slog.Info("kernel reloaded", "tag", node.Tag, "network", node.Network, "port", node.ServerPort)
+		slog.Info("kernel reloaded", "tag", node.Tag, "network", node.Network, "port", node.ServerPort,
+			"audit_block_rules", len(node.AuditBlockRules))
+		r.maybeProbeRealityLocked(ctx, node)
 
 	default:
+		if nodeUpMbps(r.node) != nodeUpMbps(node) {
+			r.gate.SetNodeLimit(node.Tag, nodeUpMbps(node))
+			r.node = node
+			slog.Info("node speed limit updated in-place", "tag", node.Tag, "up_mbps", node.UpMbps)
+		}
 		added, deleted, modified := diff(r.users, users)
 		if len(added)+len(deleted)+len(modified) > 0 {
 			r.gate.UpdateUser(node.Tag, toGateUsers(added), toGateUsers(deleted), toGateUsers(modified))
@@ -566,6 +730,19 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		}
 	}
 	return nil
+}
+
+func (r *runner) maybeProbeRealityLocked(ctx context.Context, node *panel.NodeConfig) {
+	if node == nil || node.TLS != panel.SecurityReality {
+		return
+	}
+	probeKey := string(node.TLSSettings)
+	if probeKey == r.lastProbeKey {
+		return
+	}
+	r.lastProbeKey = probeKey
+	cp := *node
+	go r.probeReality(ctx, &cp)
 }
 
 // applyPanelIntervals 采信面板下发的 pull_interval（管理员改面板即可改节点节奏），下限 15s。
@@ -812,16 +989,25 @@ func onlineCount(online []gate.Online) map[int]int {
 	return out
 }
 
-// finger 只包含「改了就必须重建内核」的字段；用户/限速变化走热更。
+// finger 只包含「改了就必须重建内核」的字段；Xray 侧用户与节点级限速变化走热更不重启内核。
 func finger(n *panel.NodeConfig) string {
 	if n == nil {
 		return ""
 	}
 	routesJSON, _ := json.Marshal(n.Routes)
-	return fmt.Sprintf("%s|%s|%d|%d|%s|%d|%s|%s|%s|%s|%s|%s|%s",
-		n.Tag, n.Protocol, n.TLS, n.ServerPort, n.Network, n.UpMbps, n.Flow, n.Decryption,
-		string(n.TLSSettings), string(n.NetworkSettings), string(routesJSON),
-		string(n.CustomRoutes), string(n.CustomOutbounds))
+	certJSON, _ := json.Marshal(n.CertConfig)
+	auditBlockJSON, _ := json.Marshal(n.AuditBlockRules)
+	var hyBW string
+	switch strings.ToLower(strings.TrimSpace(n.Protocol)) {
+	case "hysteria", "hysteria2", "hy2":
+		hyBW = fmt.Sprintf("%d/%d", n.UpMbps, n.DownMbps)
+	}
+	return fmt.Sprintf("%s|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+		n.Tag, n.Protocol, n.ListenIP, n.TLS, n.ServerPort, n.Network, hyBW,
+		n.Flow, n.Decryption, n.Cipher, n.ServerKey, n.ServerName,
+		string(certJSON), string(n.TLSSettings), string(n.NetworkSettings),
+		string(routesJSON), string(n.CustomRoutes), string(n.CustomOutbounds),
+		string(auditBlockJSON))
 }
 
 func diff(old, new []panel.UserInfo) (added, deleted, modified []panel.UserInfo) {

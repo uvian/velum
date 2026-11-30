@@ -240,6 +240,37 @@ func (g *Gate) LoadUsers(tag string, users []User) {
 	g.mu.Unlock()
 }
 
+// RemoveNode 清理已停止节点的全部闸门状态与活跃限速桶（机器模式停掉节点时调用）。
+func (g *Gate) RemoveNode(tag string) {
+	var emails []string
+	g.mu.Lock()
+	delete(g.nodes, tag)
+	prefix := tag + ">"
+	for k, st := range g.users {
+		if strings.HasPrefix(k, prefix) {
+			emails = append(emails, st.email)
+			delete(g.users, k)
+		}
+	}
+	for k := range g.byUID {
+		if strings.HasPrefix(k, prefix) {
+			delete(g.byUID, k)
+		}
+	}
+	for k := range g.seenAt {
+		if strings.HasPrefix(k, prefix) {
+			delete(g.seenAt, k)
+		}
+	}
+	cb := g.onRateChange
+	g.mu.Unlock()
+	if cb != nil {
+		for _, email := range emails {
+			cb(tag, email, 0)
+		}
+	}
+}
+
 // UpdateUser 处理面板增删改（热更新）。
 func (g *Gate) UpdateUser(tag string, added, deleted []User, modified []User) {
 	type change struct {

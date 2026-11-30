@@ -63,11 +63,14 @@ func (n *Node) Start(ctx context.Context, node *panel.NodeConfig, users []panel.
 	return nil
 }
 
-// Reload 用新配置重建实例并原子替换。xray 不支持原地改结构型配置，
+// Reload 用新配置与最新用户集重建实例并原子替换。xray 不支持原地改结构型配置，
 // 所以这里是「先起新、再关旧」：新实例 Start 成功前，旧实例继续服务现有连接。
-func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig) error {
+func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo) error {
 	n.mu.RLock()
-	old, users := n.instance, n.users
+	old := n.instance
+	if users == nil {
+		users = n.users
+	}
 	n.mu.RUnlock()
 
 	cfg, err := Build(node, users)
@@ -83,7 +86,7 @@ func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig) error {
 		return err
 	}
 	n.mu.Lock()
-	n.instance, n.node, n.tag = inst, node, node.Tag
+	n.instance, n.node, n.users, n.tag = inst, node, append([]panel.UserInfo(nil), users...), node.Tag
 	// 新实例 stats 计数器从 0 重新累计，必须清空旧基线避免首拍增量被截断为 0。
 	n.lastTraffic = nil
 	n.mu.Unlock()

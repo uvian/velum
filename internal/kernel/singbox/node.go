@@ -167,14 +167,17 @@ func (n *Node) startLocked(ctx context.Context, node *panel.NodeConfig, users []
 	return nil
 }
 
-func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig) error {
+func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.node == nil {
 		return fmt.Errorf("singbox: not started")
 	}
+	if users == nil {
+		users = n.users
+	}
 	slog.Info("singbox reloading (process restart)", "tag", n.tag)
-	return n.startLocked(ctx, node, n.users)
+	return n.startLocked(ctx, node, users)
 }
 
 // UpdateUsers：sing-box 无法热更用户，只能重写 config 再重启。

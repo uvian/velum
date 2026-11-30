@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/xboard-ng/xboard-core/internal/panel"
@@ -33,7 +35,7 @@ const (
 	outboundTagBlock  = "block"
 )
 
-// buildRouting 把面板 routes + custom_routes 编译成 router 配置。
+// buildRouting 把面板 routes + AuditBlockRules + custom_routes 编译成 router 配置。
 //
 // 即使面板一条规则都没配，只要 allowPrivate 为假也要注册 router：我们在这里放一条
 // "私网/回环/云元数据 → block" 的兜底规则。原因是上游的默认私网拦截不可靠——
@@ -50,6 +52,12 @@ func buildRouting(node *panel.NodeConfig, knownOutbounds map[string]bool, allowP
 			IP:          privateTargets,
 			OutboundTag: outboundTagBlock,
 		}))
+	}
+
+	// 来自 AccessAudit 插件的主动封禁规则：放在私网兜底之后、面板普通路由之前，
+	// 确保被标记封禁的目标无法被其它直连规则绕过；无效条目跳过并告警，绝不炸崩节点。
+	if len(node.AuditBlockRules) > 0 {
+		rules = append(rules, compileAuditBlockRules(node.AuditBlockRules)...)
 	}
 
 	for _, r := range node.Routes {
@@ -99,7 +107,8 @@ func buildRouting(node *panel.NodeConfig, knownOutbounds map[string]bool, allowP
 	}
 	// 面板配了规则就一定要在日志里留下痕迹：出问题时运维第一件事就是确认"规则到底进没进内核"。
 	slog.Info("xray: routing enabled", "rules", len(rules),
-		"panel_routes", len(node.Routes), "allow_private", allowPrivate)
+		"panel_routes", len(node.Routes), "audit_block_rules", len(node.AuditBlockRules),
+		"allow_private", allowPrivate)
 	// IpIfNonMatch 只在域名没被规则命中时才解析域名，用于让上面的私网兜底也覆盖"域名指向内网"的情况。
 	// 不需要兜底时保持 AsIs：少一次解析、少一次 DNS 泄漏。
 	ds := "AsIs"
@@ -134,26 +143,54 @@ func routeTarget(r panel.Route) (string, error) {
 	}
 }
 
-// compilePanelRoute 把一条面板规则拆成 xray 规则（域名与 IP 分开，便于命中不同阶段）。
+// classifyMatcher 把单条面板/审计匹配项归类到 xray domain 或 ip 列表。
 //
-// match 项的写法约定与 Xboard-Node 一致：
-//   - "geoip:cn"、含 "/" 的 CIDR、纯 IP → ip
-//   - "geosite:category-ads" → domain
-//   - 其它（含 "*.example.com"）→ domain: 后缀匹配
+// 兼容以下写法：
+//   - "geoip:cn"、CIDR（含 "/"）、纯 IPv4/IPv6（net.ParseIP） → ip
+//   - "geosite:..."、"domain:..."、"full:..."、"regexp:..."、"keyword:..." → domain（原样保留前缀）
+//   - 其它（如 "example.com"、"*.example.com"、".example.com"） → "domain:<trimmed>"
+func classifyMatcher(raw string) (kind string, value string) {
+	item := strings.TrimSpace(raw)
+	if item == "" {
+		return "", ""
+	}
+	lower := strings.ToLower(item)
+	switch {
+	case strings.HasPrefix(lower, "geoip:"):
+		return "ip", "geoip:" + strings.TrimSpace(item[len("geoip:"):])
+	case strings.Contains(item, "/"):
+		return "ip", item
+	case net.ParseIP(strings.Trim(item, "[]")) != nil:
+		return "ip", strings.Trim(item, "[]")
+	case strings.HasPrefix(lower, "geosite:"):
+		return "domain", "geosite:" + strings.TrimSpace(item[len("geosite:"):])
+	case strings.HasPrefix(lower, "domain:"):
+		return "domain", "domain:" + strings.TrimRight(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(item[len("domain:"):])), "."), ".")
+	case strings.HasPrefix(lower, "full:"):
+		return "domain", "full:" + strings.TrimRight(strings.ToLower(strings.TrimSpace(item[len("full:"):])), ".")
+	case strings.HasPrefix(lower, "keyword:"):
+		return "domain", "keyword:" + strings.ToLower(strings.TrimSpace(item[len("keyword:"):]))
+	case strings.HasPrefix(lower, "regexp:"):
+		return "domain", "regexp:" + strings.TrimSpace(item[len("regexp:"):])
+	default:
+		trimmed := strings.TrimRight(strings.TrimPrefix(strings.TrimPrefix(lower, "*."), "."), ".")
+		if trimmed == "" {
+			return "", ""
+		}
+		return "domain", "domain:" + trimmed
+	}
+}
+
+// compilePanelRoute 把一条面板规则拆成 xray 规则（域名与 IP 分开，便于命中不同阶段）。
 func compilePanelRoute(r panel.Route, tag string) []json.RawMessage {
 	var domains, ips []string
 	for _, item := range r.Match {
-		item = strings.TrimSpace(item)
-		if item == "" {
-			continue
-		}
-		switch {
-		case strings.HasPrefix(item, "geoip:") || strings.Contains(item, "/"):
-			ips = append(ips, item)
-		case strings.HasPrefix(item, "geosite:"):
-			domains = append(domains, item)
-		default:
-			domains = append(domains, "domain:"+strings.TrimPrefix(item, "*."))
+		kind, val := classifyMatcher(item)
+		switch kind {
+		case "domain":
+			domains = append(domains, val)
+		case "ip":
+			ips = append(ips, val)
 		}
 	}
 
@@ -163,6 +200,58 @@ func compilePanelRoute(r panel.Route, tag string) []json.RawMessage {
 	}
 	if len(ips) > 0 {
 		out = append(out, mustRule(rawRouteRule{Type: "field", IP: ips, OutboundTag: tag}))
+	}
+	return out
+}
+
+// compileAuditBlockRules 把 AccessAudit 插件同步来的主动封禁规则编译为 block 路由。
+// 对每条规则做防炸校验（缺 geodata / 非法 CIDR / 非法正则直接跳过并告警），
+// 确保管理员在面板手误输错一条规则绝不会导致节点重载失败。
+func compileAuditBlockRules(raw []string) []json.RawMessage {
+	var domains, ips []string
+	for _, item := range raw {
+		kind, val := classifyMatcher(item)
+		switch kind {
+		case "domain":
+			if strings.HasPrefix(val, "geosite:") && !assetExists("geosite.dat") {
+				slog.Warn("xray: skipping audit block rule requiring missing geosite.dat", "rule", item)
+				continue
+			}
+			if strings.HasPrefix(val, "regexp:") {
+				expr := strings.TrimPrefix(val, "regexp:")
+				if expr == "" {
+					continue
+				}
+				if _, err := regexp.Compile(expr); err != nil {
+					slog.Warn("xray: skipping invalid regexp in audit block rules", "rule", item, "err", err)
+					continue
+				}
+			}
+			if val == "domain:" || val == "full:" || val == "keyword:" {
+				continue
+			}
+			domains = append(domains, val)
+		case "ip":
+			if strings.HasPrefix(val, "geoip:") {
+				if !assetExists("geoip.dat") {
+					slog.Warn("xray: skipping audit block rule requiring missing geoip.dat", "rule", item)
+					continue
+				}
+			} else if strings.Contains(val, "/") {
+				if _, _, err := net.ParseCIDR(val); err != nil {
+					slog.Warn("xray: skipping invalid CIDR in audit block rules", "rule", item, "err", err)
+					continue
+				}
+			}
+			ips = append(ips, val)
+		}
+	}
+	var out []json.RawMessage
+	if len(domains) > 0 {
+		out = append(out, mustRule(rawRouteRule{Type: "field", Domain: domains, OutboundTag: outboundTagBlock}))
+	}
+	if len(ips) > 0 {
+		out = append(out, mustRule(rawRouteRule{Type: "field", IP: ips, OutboundTag: outboundTagBlock}))
 	}
 	return out
 }

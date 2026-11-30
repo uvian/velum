@@ -148,3 +148,42 @@ func TestBackoffOnNotFound(t *testing.T) {
 		t.Fatalf("expected 404 backoff to skip second call, calls=%d", calls)
 	}
 }
+
+func TestSlowPanelDoesNotBlockIngestionOrHangClose(t *testing.T) {
+	started := make(chan struct{}, 1)
+	c := New(Config{
+		Enabled:       true,
+		ReportToPanel: true,
+		FlushInterval: time.Hour,
+	})
+	c.RegisterNode("node-slow", 9, func(ctx context.Context, _ []Record) error {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	pending := map[aggKey]*Record{
+		{nodeID: 9, uid: 1, host: "slow.example"}: {NodeID: 9, UserID: 1, TargetHost: "slow.example", HitCount: 1},
+	}
+	t0 := time.Now()
+	c.flush(pending)
+	if time.Since(t0) > 200*time.Millisecond {
+		t.Fatalf("flush blocked on slow HTTP reporter: %v", time.Since(t0))
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("async sender did not start")
+	}
+	// 慢面板阻塞上报期间，Record 仍必须零阻塞入队。
+	for i := 0; i < 100; i++ {
+		c.Record(Event{Tag: "node-slow", Email: "1.u", SrcIP: "1.1.1.1", DestHost: "ok.example", DestPort: 443})
+	}
+	closeStart := time.Now()
+	c.Close()
+	if dt := time.Since(closeStart); dt > closeDrainTimeout+time.Second {
+		t.Fatalf("Close() exceeded bounded drain timeout: %v", dt)
+	}
+}

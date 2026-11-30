@@ -37,7 +37,9 @@ const (
 
 	// maxMessage 单条消息上限。面板推的是配置/用户列表，正常几 MB 以内；
 	// 超过这个量说明对面行为异常，宁可断开重连也不要继续吃内存。
-	maxMessage = 16 << 20
+	maxMessage       = 16 << 20
+	maxHeaderLineLen = 8192
+	maxHeaderCount   = 64
 
 	acceptGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 )
@@ -50,7 +52,8 @@ type Conn struct {
 	conn net.Conn
 	br   *bufio.Reader
 
-	wmu sync.Mutex
+	wmu      sync.Mutex
+	readIdle time.Duration
 
 	closeOnce sync.Once
 	closeErr  error
@@ -117,7 +120,7 @@ func Dial(ctx context.Context, rawURL string, timeout time.Duration, insecure bo
 	b.WriteString("Connection: Upgrade\r\n")
 	fmt.Fprintf(&b, "Sec-WebSocket-Key: %s\r\n", key)
 	b.WriteString("Sec-WebSocket-Version: 13\r\n")
-	b.WriteString("User-Agent: xboard-core/0.1\r\n\r\n")
+	b.WriteString("User-Agent: xboard-core/0.2\r\n\r\n")
 
 	if err := nc.SetDeadline(time.Now().Add(timeout)); err != nil {
 		nc.Close()
@@ -162,12 +165,29 @@ type httpResp struct {
 	headers map[string]string
 }
 
+func readLineLimited(br *bufio.Reader, maxLen int) (string, error) {
+	var buf []byte
+	for {
+		frag, isPrefix, err := br.ReadLine()
+		if err != nil {
+			return "", err
+		}
+		if len(buf)+len(frag) > maxLen {
+			return "", errors.New("wsclient: 握手响应行过长")
+		}
+		buf = append(buf, frag...)
+		if !isPrefix {
+			return string(buf), nil
+		}
+	}
+}
+
 func readResponse(br *bufio.Reader) (*httpResp, error) {
-	line, err := br.ReadString('\n')
+	line, err := readLineLimited(br, maxHeaderLineLen)
 	if err != nil {
 		return nil, fmt.Errorf("wsclient: 读状态行: %w", err)
 	}
-	parts := strings.SplitN(strings.TrimRight(line, "\r\n"), " ", 3)
+	parts := strings.SplitN(line, " ", 3)
 	if len(parts) < 2 {
 		return nil, fmt.Errorf("wsclient: 非法状态行 %q", line)
 	}
@@ -179,12 +199,14 @@ func readResponse(br *bufio.Reader) (*httpResp, error) {
 	if len(parts) == 3 {
 		resp.reason = parts[2]
 	}
-	for {
-		h, err := br.ReadString('\n')
+	for count := 0; ; count++ {
+		if count >= maxHeaderCount {
+			return nil, errors.New("wsclient: 握手响应头过多")
+		}
+		h, err := readLineLimited(br, maxHeaderLineLen)
 		if err != nil {
 			return nil, fmt.Errorf("wsclient: 读响应头: %w", err)
 		}
-		h = strings.TrimRight(h, "\r\n")
 		if h == "" {
 			return resp, nil
 		}
@@ -199,8 +221,18 @@ func readResponse(br *bufio.Reader) (*httpResp, error) {
 // SetReadDeadline 用于上层做“多久没收到任何帧就认为链路死了”。
 func (c *Conn) SetReadDeadline(t time.Time) error { return c.conn.SetReadDeadline(t) }
 
+// SetReadIdle 设置帧级空闲超时：收到 ping/pong 控制帧或分片时自动续期，避免纯心跳保活链路超时断开。
+func (c *Conn) SetReadIdle(d time.Duration) { c.readIdle = d }
+
+func (c *Conn) extendReadIdle() error {
+	if c.readIdle > 0 {
+		return c.conn.SetReadDeadline(time.Now().Add(c.readIdle))
+	}
+	return nil
+}
+
 // ReadMessage 返回下一条完整消息（分片会被拼起来）。控制帧在这里就地处理：
-// ping 自动回 pong，close 回 close 并返回 ErrClosed。
+// ping 自动回 pong 并续期 readIdle，close 回 close 并返回 ErrClosed。
 func (c *Conn) ReadMessage() ([]byte, error) {
 	var (
 		msg     []byte
@@ -208,6 +240,9 @@ func (c *Conn) ReadMessage() ([]byte, error) {
 		started bool
 	)
 	for {
+		if err := c.extendReadIdle(); err != nil {
+			return nil, err
+		}
 		fin, op, payload, err := c.readFrame()
 		if err != nil {
 			return nil, err
@@ -246,7 +281,7 @@ func (c *Conn) ReadMessage() ([]byte, error) {
 				return nil, err
 			}
 		case opPong:
-			// 心跳回应，忽略（read deadline 已经证明链路活着）。
+			// 心跳回应，循环顶部已刷新 readIdle 证明链路活着。
 		default:
 			return nil, fmt.Errorf("wsclient: 未知 opcode 0x%x", op)
 		}
