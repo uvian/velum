@@ -689,24 +689,24 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
     bad "11d 主动拦截闭环异常：rules_304=$RULES_304 blk_got=${BLK_GOT:-<blocked>} blk_log=${BLK_LOG:-<empty>} rules_body=$(echo "$RULES_BODY" | head -c 160)"
   fi
 
-  # 11e) Xboard 管理后台一键跳转看板注入 + 新版 stats timeline / blocked_rows 接口校验
+  # 11e) Xboard 管理后台一键跳转看板内联注入（兼容 Nginx 静态 .js 规则）+ 新版 stats timeline / blocked_rows 接口校验
   ADMIN_PATH=$(cd "$E2E/panel" && php -r '
     require "vendor/autoload.php"; $a=require "bootstrap/app.php";
     $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
     echo Plugin\AccessAudit\Middleware\InjectAdminEntryMiddleware::resolveAdminPath();
   ' 2>/dev/null || true)
   ADMIN_HTML=$(curl -sS --max-time 10 "http://127.0.0.1:$PORT_PANEL/$ADMIN_PATH" || true)
-  ENTRY_JS_CODE=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:$PORT_PANEL/plugin/access-audit/admin-entry.js")
   STATS_JSON=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
     "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/stats?hours=24&nocache=1" || true)
   if echo "$ADMIN_HTML" | grep -q 'data-access-audit-entry="1"' \
-     && [ "$ENTRY_JS_CODE" = "200" ] \
+     && echo "$ADMIN_HTML" | grep -q 'xboard-access-audit-nav-entry' \
+     && echo "$ADMIN_HTML" | grep -q '/plugin/access-audit/dashboard' \
      && echo "$STATS_JSON" | grep -q '"timeline"' \
      && echo "$STATS_JSON" | grep -q '"blocked_rows"' \
      && echo "$STATS_JSON" | grep -q '"active_block_rules":1'; then
-    ok "11e Xboard 管理后台一键看板按钮注入（/$ADMIN_PATH）+ admin-entry.js(HTTP 200) + stats timeline/blocked_rows 全部通过"
+    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，零 .js 静态路由冲突）+ stats timeline/blocked_rows 全部通过"
   else
-    bad "11e 后台入口注入或 stats 接口异常：admin_path=$ADMIN_PATH js=$ENTRY_JS_CODE stats=$(echo "$STATS_JSON" | head -c 220)"
+    bad "11e 后台入口内联注入或 stats 接口异常：admin_path=$ADMIN_PATH stats=$(echo "$STATS_JSON" | head -c 220)"
   fi
 else
   skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"
