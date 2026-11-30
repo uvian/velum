@@ -5,7 +5,9 @@ namespace Plugin\AccessAudit\Controllers;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Plugin\AccessAudit\Services\AuditBlockRules;
 use Plugin\AccessAudit\Services\AuditConfig;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -55,44 +57,109 @@ class AdminAuditController extends Controller
     }
 
     /**
-     * 仪表盘汇总统计（最近 N 小时总记录、总命中、违规数、Top 违规用户、Top 访问域名）。
+     * 仪表盘汇总统计（30s 缓存，含拦截数、生效封禁规则数、时间轴趋势与 Top 榜单）。
      */
     public function stats(Request $request): JsonResponse
     {
         $hours = max(1, min(720, (int) $request->query('hours', 24)));
-        $since = time() - $hours * 3600;
+        $nocache = filter_var($request->query('nocache', false), FILTER_VALIDATE_BOOLEAN);
+        $cacheKey = "access_audit:stats:v2:{$hours}";
 
-        $summary = DB::table('v2_access_audit_logs')
-            ->where('created_at', '>=', $since)
-            ->selectRaw('COUNT(*) as total_rows, COALESCE(SUM(hit_count), 0) as total_hits, COUNT(DISTINCT user_id) as active_users, COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) as flagged_rows')
-            ->first();
+        $compute = function () use ($hours): array {
+            $now = time();
+            $since = $now - $hours * 3600;
 
-        $topFlaggedUsers = DB::table('v2_access_audit_logs as l')
-            ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
-            ->where('l.created_at', '>=', $since)
-            ->where('l.is_flagged', 1)
-            ->groupBy('l.user_id', 'u.email')
-            ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, SUM(l.hit_count) as flagged_hits')
-            ->orderByDesc('flagged_records')
-            ->limit(10)
-            ->get();
+            $summary = DB::table('v2_access_audit_logs')
+                ->where('created_at', '>=', $since)
+                ->selectRaw(
+                    'COUNT(*) as total_rows, ' .
+                    'COALESCE(SUM(hit_count), 0) as total_hits, ' .
+                    'COUNT(DISTINCT user_id) as active_users, ' .
+                    'COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) as flagged_rows, ' .
+                    "COALESCE(SUM(CASE WHEN action = 'block' THEN 1 ELSE 0 END), 0) as blocked_rows"
+                )
+                ->first();
 
-        $topHosts = DB::table('v2_access_audit_logs')
-            ->where('created_at', '>=', $since)
-            ->groupBy('target_host')
-            ->selectRaw('target_host, SUM(hit_count) as total_hits, COUNT(DISTINCT user_id) as user_count, MAX(is_flagged) as is_flagged')
-            ->orderByDesc('total_hits')
-            ->limit(15)
-            ->get();
+            $topFlaggedUsers = DB::table('v2_access_audit_logs as l')
+                ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
+                ->where('l.created_at', '>=', $since)
+                ->where('l.is_flagged', 1)
+                ->groupBy('l.user_id', 'u.email')
+                ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, SUM(l.hit_count) as flagged_hits')
+                ->orderByDesc('flagged_records')
+                ->limit(10)
+                ->get();
 
-        return response()->json([
-            'data' => [
+            $topHosts = DB::table('v2_access_audit_logs')
+                ->where('created_at', '>=', $since)
+                ->groupBy('target_host')
+                ->selectRaw("target_host, SUM(hit_count) as total_hits, COUNT(DISTINCT user_id) as user_count, MAX(is_flagged) as is_flagged, MAX(CASE WHEN action = 'block' THEN 1 ELSE 0 END) as has_blocked")
+                ->orderByDesc('total_hits')
+                ->limit(15)
+                ->get();
+
+            $bucketSec = $hours <= 6 ? 900 : ($hours <= 48 ? 3600 : 21600);
+            $driver = DB::connection()->getDriverName();
+            $bucketExpr = $driver === 'sqlite'
+                ? "(CAST(created_at / {$bucketSec} AS INTEGER) * {$bucketSec})"
+                : "(FLOOR(created_at / {$bucketSec}) * {$bucketSec})";
+
+            $rawTimeline = DB::table('v2_access_audit_logs')
+                ->where('created_at', '>=', $since)
+                ->selectRaw(
+                    "{$bucketExpr} as bucket_ts, " .
+                    'COALESCE(SUM(hit_count), 0) as total_hits, ' .
+                    'COALESCE(SUM(CASE WHEN is_flagged = 1 THEN hit_count ELSE 0 END), 0) as flagged_hits, ' .
+                    "COALESCE(SUM(CASE WHEN action = 'block' THEN hit_count ELSE 0 END), 0) as blocked_hits"
+                )
+                ->groupByRaw($bucketExpr)
+                ->orderBy('bucket_ts')
+                ->get();
+
+            $byBucket = [];
+            foreach ($rawTimeline as $row) {
+                $byBucket[(int) $row->bucket_ts] = [
+                    'ts' => (int) $row->bucket_ts,
+                    'total_hits' => (int) $row->total_hits,
+                    'flagged_hits' => (int) $row->flagged_hits,
+                    'blocked_hits' => (int) $row->blocked_hits,
+                ];
+            }
+
+            $startBucket = intdiv($since, $bucketSec) * $bucketSec;
+            $endBucket = intdiv($now, $bucketSec) * $bucketSec;
+            $timeline = [];
+            for ($ts = $startBucket; $ts <= $endBucket; $ts += $bucketSec) {
+                $timeline[] = $byBucket[$ts] ?? [
+                    'ts' => $ts,
+                    'total_hits' => 0,
+                    'flagged_hits' => 0,
+                    'blocked_hits' => 0,
+                ];
+            }
+
+            $cfg = AuditConfig::all();
+            $activeBlockRules = count(AuditBlockRules::compile($cfg));
+
+            return [
                 'hours' => $hours,
+                'bucket_seconds' => $bucketSec,
+                'active_block_rules' => $activeBlockRules,
                 'summary' => $summary,
+                'timeline' => $timeline,
                 'top_flagged_users' => $topFlaggedUsers,
                 'top_hosts' => $topHosts,
-            ],
-        ]);
+            ];
+        };
+
+        if ($nocache) {
+            $data = $compute();
+            Cache::put($cacheKey, $data, 30);
+        } else {
+            $data = Cache::remember($cacheKey, 30, $compute);
+        }
+
+        return response()->json(['data' => $data]);
     }
 
     /**
@@ -190,6 +257,12 @@ class AdminAuditController extends Controller
             $deleted += DB::table('v2_access_audit_logs')->whereIn('id', $ids)->delete();
             if (count($ids) < 1000) {
                 break;
+            }
+        }
+
+        if ($deleted > 0) {
+            foreach ([6, 24, 168] as $h) {
+                Cache::forget("access_audit:stats:v2:{$h}");
             }
         }
 

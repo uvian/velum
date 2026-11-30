@@ -26,16 +26,24 @@ class AuditRuleMatcher
             if ($line === '' || str_starts_with($line, '#')) {
                 continue;
             }
+            $rawLine = $line;
+            if (stripos($line, 'block:') === 0) {
+                $line = trim(substr($line, 6));
+                if ($line === '') {
+                    continue;
+                }
+            }
             $lower = strtolower($line);
             if (str_starts_with($lower, 'keyword:')) {
                 $kw = trim(substr($lower, 8));
                 if ($kw !== '') {
-                    $this->rules[] = ['type' => 'keyword', 'pattern' => $kw, 'raw' => $line];
+                    $this->rules[] = ['type' => 'keyword', 'pattern' => $kw, 'raw' => $rawLine];
                 }
                 continue;
             }
-            if (str_starts_with($lower, 'regex:')) {
-                $expr = trim(substr($line, 6));
+            if (str_starts_with($lower, 'regex:') || str_starts_with($lower, 'regexp:')) {
+                $prefixLen = str_starts_with($lower, 'regexp:') ? 7 : 6;
+                $expr = trim(substr($line, $prefixLen));
                 if ($expr === '' || strlen($expr) > self::MAX_REGEX_LEN || str_contains($expr, "\0")) {
                     continue;
                 }
@@ -46,14 +54,25 @@ class AuditRuleMatcher
                 }
                 $delimited = '~' . $escaped . '~i';
                 if (@preg_match($delimited, '') !== false) {
-                    $this->rules[] = ['type' => 'regex', 'pattern' => $delimited, 'raw' => $line];
+                    $this->rules[] = ['type' => 'regex', 'pattern' => $delimited, 'raw' => $rawLine];
                 }
                 continue;
+            }
+            if (str_starts_with($lower, 'full:')) {
+                $exact = rtrim(ltrim(trim(substr($lower, 5)), '.'), '.');
+                if ($exact !== '') {
+                    $this->rules[] = ['type' => 'full', 'pattern' => $exact, 'raw' => $rawLine];
+                }
+                continue;
+            }
+            if (str_starts_with($lower, 'domain:')) {
+                $line = trim(substr($lower, 7));
+                $lower = strtolower($line);
             }
             // 域名规则：剥离末尾点与 *. 前缀，统一小写
             $domain = rtrim(ltrim($lower, '*.'), '.');
             if ($domain !== '') {
-                $this->rules[] = ['type' => 'domain', 'pattern' => $domain, 'raw' => $line];
+                $this->rules[] = ['type' => 'domain', 'pattern' => $domain, 'raw' => $rawLine];
             }
         }
     }
@@ -70,6 +89,11 @@ class AuditRuleMatcher
         }
         foreach ($this->rules as $r) {
             switch ($r['type']) {
+                case 'full':
+                    if ($h === $r['pattern']) {
+                        return $r['raw'];
+                    }
+                    break;
                 case 'domain':
                     if ($h === $r['pattern'] || str_ends_with($h, '.' . $r['pattern'])) {
                         return $r['raw'];

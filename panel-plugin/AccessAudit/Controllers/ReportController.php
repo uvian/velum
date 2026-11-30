@@ -7,9 +7,11 @@ use App\Models\User;
 use App\Services\TelegramService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Plugin\AccessAudit\Services\AuditBlockRules;
 use Plugin\AccessAudit\Services\AuditConfig;
 use Plugin\AccessAudit\Services\AuditRuleMatcher;
 
@@ -18,6 +20,32 @@ class ReportController extends Controller
     private const MAX_COMPRESSED_BYTES = 1048576;   // 1 MiB
     private const MAX_DECOMPRESSED_BYTES = 4194304; // 4 MiB
     private const MAX_UINT32 = 4294967295;
+
+    /**
+     * 向 xboard-core 下发规范化后的主动封禁规则（支持 ETag / 304 Not Modified）。
+     */
+    public function rules(Request $request): JsonResponse|Response
+    {
+        $cfg = AuditConfig::all();
+        $rules = AuditBlockRules::compile($cfg);
+        $etag = AuditBlockRules::etag($rules);
+
+        $inm = trim((string) $request->header('If-None-Match', ''));
+        if ($inm !== '' && ($inm === $etag || $inm === 'W/' . $etag)) {
+            return response('', 304)
+                ->header('ETag', $etag)
+                ->header('Cache-Control', 'no-cache');
+        }
+
+        return response()
+            ->json([
+                'rules' => $rules,
+                'count' => count($rules),
+                'etag' => trim($etag, '"'),
+            ])
+            ->header('ETag', $etag)
+            ->header('Cache-Control', 'no-cache');
+    }
 
     /**
      * 接收 xboard-core 批量上报的分用户访问审计日志（支持 gzip 压缩）。
