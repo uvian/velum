@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -37,10 +38,12 @@ type Client struct {
 
 	kaOnce sync.Once
 
-	mu       sync.RWMutex
-	nodeETag string
-	userETag string
-	cache    *NodeConfig
+	mu         sync.RWMutex
+	nodeETag   string
+	userETag   string
+	rulesETag  string
+	rulesCache []string
+	cache      *NodeConfig
 }
 
 func New(base string, nodeID int, token string, timeout time.Duration) *Client {
@@ -295,6 +298,78 @@ func (c *Client) ReportAudit(ctx context.Context, reportPath string, records any
 	return nil
 }
 
+// AuditRules 从 Xboard AccessAudit 插件拉取主动封禁规则列表（支持 ETag/304 与 404 ErrNotFound）。
+func (c *Client) AuditRules(ctx context.Context, rulesPath string) ([]string, bool, error) {
+	if strings.TrimSpace(rulesPath) == "" {
+		rulesPath = "/api/v2/plugin/access-audit/rules"
+	}
+	r, err := c.do(ctx, http.MethodGet, rulesPath, func(req *resty.Request) *resty.Request {
+		if et := c.etagRules(); et != "" {
+			req = req.SetHeader("If-None-Match", et)
+		}
+		return req.ForceContentType("application/json")
+	})
+	if err != nil {
+		return nil, false, fmt.Errorf("GET audit rules: %w", redact(err))
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch r.StatusCode() {
+	case http.StatusNotModified:
+		return append([]string(nil), c.rulesCache...), false, nil
+	case http.StatusNotFound:
+		return nil, false, ErrNotFound
+	case http.StatusOK:
+	default:
+		return nil, false, fmt.Errorf("audit rules: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
+	}
+	var payload struct {
+		Rules []string `json:"rules"`
+		Data  struct {
+			Rules []string `json:"rules"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(r.Body(), &payload); err != nil {
+		return nil, false, fmt.Errorf("audit rules: decode: %w", err)
+	}
+	raw := payload.Rules
+	if len(raw) == 0 && len(payload.Data.Rules) > 0 {
+		raw = payload.Data.Rules
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		if _, dup := seen[s]; dup {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	changed := !equalStringSlices(c.rulesCache, out)
+	if et := r.Header().Get("Etag"); et != "" {
+		c.rulesETag = et
+	}
+	c.rulesCache = out
+	return append([]string(nil), out...), changed, nil
+}
+
+func equalStringSlices(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // Handshake 拿 WS 推送通道。面板侧要求 server_ws_enable 打开且 NodeWorker 心跳存在，
 // 否则 websocket.enabled=false —— 此时退回纯轮询，功能不受影响。
 func (c *Client) Handshake(ctx context.Context) (*Handshake, error) {
@@ -314,8 +389,9 @@ func (c *Client) Handshake(ctx context.Context) (*Handshake, error) {
 	return &h, nil
 }
 
-func (c *Client) etag() string     { c.mu.RLock(); defer c.mu.RUnlock(); return c.nodeETag }
-func (c *Client) etagUser() string { c.mu.RLock(); defer c.mu.RUnlock(); return c.userETag }
+func (c *Client) etag() string      { c.mu.RLock(); defer c.mu.RUnlock(); return c.nodeETag }
+func (c *Client) etagUser() string  { c.mu.RLock(); defer c.mu.RUnlock(); return c.userETag }
+func (c *Client) etagRules() string { c.mu.RLock(); defer c.mu.RUnlock(); return c.rulesETag }
 
 // redact 去掉 *url.Error 里的完整 URL（含 ?token=），避免令牌经错误日志外泄。
 // resty 把底层错误包成 *url.Error，它的 Error() 会打印 "Get \"https://…?token=…\": …"。

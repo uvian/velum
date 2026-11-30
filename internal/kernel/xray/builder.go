@@ -235,8 +235,8 @@ func freedomSettings(allowPrivate bool) string {
 }
 
 func buildOutbounds(allowPrivate bool, custom []*conf.OutboundDetourConfig) ([]*core.OutboundHandlerConfig, error) {
-	// 使用 AsIs 让 Go net.Dialer（Happy Eyeballs v2）自适应纯 IPv4 / 纯 IPv6 / 双栈宿主机，
-	// 避免 UseIP 在纯 IPv4 VPS 上随机选中 AAAA 记录报 connect: network is unreachable。
+	// 默认使用 AsIs 让 Go net.Dialer（Happy Eyeballs v2）自适应纯 IPv4 / 纯 IPv6 / 双栈宿主机，
+	// 也允许通过 kernel.outbound_strategy 切换 UseIPv4 / UseIPv6 / UseIPv4v6 等策略。
 	out := make([]*core.OutboundHandlerConfig, 0, 2+len(custom))
 	for _, spec := range []struct {
 		tag      string
@@ -244,7 +244,7 @@ func buildOutbounds(allowPrivate bool, custom []*conf.OutboundDetourConfig) ([]*
 		settings string
 		sockopt  *conf.SocketConfig
 	}{
-		{tag: outboundTagDirect, protocol: "freedom", settings: freedomSettings(allowPrivate), sockopt: &conf.SocketConfig{DomainStrategy: "AsIs"}},
+		{tag: outboundTagDirect, protocol: "freedom", settings: freedomSettings(allowPrivate), sockopt: &conf.SocketConfig{DomainStrategy: currentOutboundStrategy()}},
 		{tag: outboundTagBlock, protocol: "blackhole", settings: `{}`},
 	} {
 		raw := json.RawMessage(spec.settings)

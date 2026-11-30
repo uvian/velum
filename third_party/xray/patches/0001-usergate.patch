@@ -56,10 +56,10 @@ index cae9735..3a76063 100644
  			if inTag == "" {
 diff --git a/app/usergate/usergate.go b/app/usergate/usergate.go
 new file mode 100644
-index 0000000..2cc803f
+index 0000000..cb31f2f
 --- /dev/null
 +++ b/app/usergate/usergate.go
-@@ -0,0 +1,570 @@
+@@ -0,0 +1,627 @@
 +// Package usergate 是节点后端注入「设备数 + 每用户限速 + 访问审计」的唯一挂载点。
 +//
 +// 为什么这样挂：Xboard-Node 用 //go:linkname 劫持 common.typeCreatorRegistry
@@ -250,27 +250,47 @@ index 0000000..2cc803f
 +	}
 +	id := identify(ctx)
 +
-+	var onClose func()
++	var (
++		ct         ConnTracker
++		hasTracker bool
++		upKey      string
++		downKey    string
++		upBucket   *bucket
++		downBucket *bucket
++	)
 +	if id.Email != "" {
-+		if ct, ok := g.(ConnTracker); ok {
-+			ct.TrackConn(id.Tag, id.Email, id.IP)
-+			tag, email, ip := id.Tag, id.Email, id.IP
-+			onClose = func() { ct.Release(tag, email, ip) }
++		if t, ok := g.(ConnTracker); ok {
++			t.TrackConn(id.Tag, id.Email, id.IP)
++			ct = t
++			hasTracker = true
++		}
++		rate := g.Rate(id.Tag, id.Email)
++		key := id.Tag + "|" + id.Email
++		if link.Writer != nil {
++			upKey = key + "|up"
++			upBucket = acquireBucket(upKey, rate)
++			link.Writer = &rateWriter{ctx: ctx, writer: link.Writer, b: upBucket}
++		}
++		if link.Reader != nil {
++			downKey = key + "|down"
++			downBucket = acquireBucket(downKey, rate)
++			link.Reader = &rateReader{ctx: ctx, reader: link.Reader, b: downBucket}
++		}
++	}
++
++	var onClose func()
++	if hasTracker || upBucket != nil || downBucket != nil {
++		tag, email, ip := id.Tag, id.Email, id.IP
++		onClose = func() {
++			if hasTracker {
++				ct.Release(tag, email, ip)
++			}
++			releaseBucket(upKey, upBucket)
++			releaseBucket(downKey, downBucket)
 +		}
 +	}
 +
 +	flag := newConnFlag(onClose)
-+	if id.Email != "" {
-+		if rate := g.Rate(id.Tag, id.Email); rate > 0 {
-+			key := id.Tag + "|" + id.Email
-+			if link.Writer != nil {
-+				link.Writer = &rateWriter{ctx: ctx, writer: link.Writer, b: bucketFor(key+"|up", rate)}
-+			}
-+			if link.Reader != nil {
-+				link.Reader = &rateReader{ctx: ctx, reader: link.Reader, b: bucketFor(key+"|down", rate)}
-+			}
-+		}
-+	}
 +	// 计数包装放在最外层：限速层出错时也要能被统计到结束。
 +	if link.Reader != nil {
 +		link.Reader = &countReader{reader: link.Reader, flag: flag}
@@ -372,6 +392,9 @@ index 0000000..2cc803f
 +// ---------------------------------------------------------------- 令牌桶（支持透支与原地调速）
 +
 +type bucket struct {
++	fastRate atomic.Int64 // bytes per second; <= 0 时免锁快速放行
++	refs     atomic.Int64 // 当前仍引用该桶的活跃连接数；> 0 时绝不被回收
++
 +	mu     sync.Mutex
 +	rate   float64 // bytes per second; <= 0 表示放开不限速
 +	tokens float64 // 允许为负（透支债务），彻底消除 n > burst 死锁
@@ -381,9 +404,9 @@ index 0000000..2cc803f
 +
 +const (
 +	// 桶容量基线：允许 1 秒突发（最小 16KB，最大 4MB），兼顾低速平滑与高速吞吐。
-+	minBurst       = 16 * 1024
-+	maxBurst       = 4 * 1024 * 1024
-+	maxWaitSlice   = 100 * time.Millisecond // 单次等待分片上限，确保原地提速/放开在 <=100ms 内生效
++	minBurst     = 16 * 1024
++	maxBurst     = 4 * 1024 * 1024
++	maxWaitSlice = 100 * time.Millisecond // 单次等待分片上限，确保原地提速/放开在 <=100ms 内生效
 +)
 +
 +func clampBurst(rate float64) float64 {
@@ -398,9 +421,16 @@ index 0000000..2cc803f
 +}
 +
 +func newBucket(rate int64) *bucket {
-+	r := float64(rate)
++	var r float64
++	if rate > 0 {
++		r = float64(rate)
++	}
 +	burst := clampBurst(r)
-+	return &bucket{rate: r, tokens: burst, burst: burst, last: time.Now()}
++	b := &bucket{rate: r, tokens: burst, burst: burst, last: time.Now()}
++	if rate > 0 {
++		b.fastRate.Store(rate)
++	}
++	return b
 +}
 +
 +func (b *bucket) SetRate(rate int64) {
@@ -409,15 +439,19 @@ index 0000000..2cc803f
 +	if rate <= 0 {
 +		b.rate = 0
 +		b.tokens = b.burst
++		b.fastRate.Store(0)
 +		b.mu.Unlock()
 +		return
 +	}
++	wasUnlimited := b.rate <= 0
 +	r := float64(rate)
 +	b.rate = r
 +	b.burst = clampBurst(r)
-+	if b.tokens > b.burst {
++	if wasUnlimited || b.tokens > b.burst {
 +		b.tokens = b.burst
 +	}
++	b.last = time.Now()
++	b.fastRate.Store(rate)
 +	b.mu.Unlock()
 +}
 +
@@ -440,7 +474,7 @@ index 0000000..2cc803f
 +// 并按“本调用方专属预约债务 rem”分片等待还清，避免高并发下新连接不断压低全局 tokens 造成饥饿/活锁。
 +// 每次分片 <= 100ms，保证原地提速/放开（SetRate(0)）与 ctx 取消都在 <= 100ms 内生效。
 +func (b *bucket) wait(ctx context.Context, n int64) error {
-+	if n <= 0 {
++	if n <= 0 || b.fastRate.Load() <= 0 {
 +		return nil
 +	}
 +	b.mu.Lock()
@@ -505,23 +539,43 @@ index 0000000..2cc803f
 +	lastSweep atomic.Int64
 +)
 +
-+// bucketFor 按 key 取桶；若速率已变则原地更新，保证已有长连接立刻跟随新限速。
-+func bucketFor(key string, rate int64) *bucket {
++// acquireBucket 按 key 取桶并增加活跃引用计数；若速率已变则原地更新，
++// 保证已建立的长连接在"不限速 <-> 限速"任意切换时共享同一桶且不被提前回收。
++func acquireBucket(key string, rate int64) *bucket {
++	if rate < 0 {
++		rate = 0
++	}
 +	bucketsMu.Lock()
 +	defer bucketsMu.Unlock()
 +	sweepLocked()
 +	if b, ok := buckets[key]; ok {
-+		if int64(b.rate) != rate {
++		b.refs.Add(1)
++		if b.fastRate.Load() != rate {
 +			b.SetRate(rate)
 +		}
 +		return b
 +	}
 +	b := newBucket(rate)
++	b.refs.Store(1)
 +	buckets[key] = b
 +	return b
 +}
 +
-+// UpdateRate 原地更新某用户上下行令牌桶的速率；rate <= 0 时立刻放开并回收桶。
++// releaseBucket 递减活跃引用计数；当连接全部关闭且当前未限速时立即释放内存。
++func releaseBucket(key string, b *bucket) {
++	if b == nil {
++		return
++	}
++	if b.refs.Add(-1) == 0 {
++		bucketsMu.Lock()
++		if cur, ok := buckets[key]; ok && cur == b && b.refs.Load() == 0 && b.fastRate.Load() <= 0 {
++			delete(buckets, key)
++		}
++		bucketsMu.Unlock()
++	}
++}
++
++// UpdateRate 原地更新某用户上下行令牌桶的速率；仅当没有活跃连接引用且 rate <= 0 时回收桶。
 +func UpdateRate(tag, email string, rate int64) {
 +	upKey := tag + "|" + email + "|up"
 +	downKey := tag + "|" + email + "|down"
@@ -529,7 +583,7 @@ index 0000000..2cc803f
 +	for _, k := range []string{upKey, downKey} {
 +		if b, ok := buckets[k]; ok {
 +			b.SetRate(rate)
-+			if rate <= 0 {
++			if rate <= 0 && b.refs.Load() == 0 {
 +				delete(buckets, k)
 +			}
 +		}
@@ -537,7 +591,7 @@ index 0000000..2cc803f
 +	bucketsMu.Unlock()
 +}
 +
-+// sweepLocked 每 10 分钟回收一次空闲桶。调用方必须持有 bucketsMu。
++// sweepLocked 每 10 分钟回收一次无活跃连接引用的空闲桶。调用方必须持有 bucketsMu。
 +func sweepLocked() {
 +	now := time.Now().Unix()
 +	if now-lastSweep.Load() <= 600 {
@@ -545,6 +599,9 @@ index 0000000..2cc803f
 +	}
 +	lastSweep.Store(now)
 +	for k, v := range buckets {
++		if v.refs.Load() > 0 {
++			continue
++		}
 +		v.mu.Lock()
 +		idle := time.Since(v.last) > 10*time.Minute
 +		v.mu.Unlock()
@@ -632,10 +689,10 @@ index 0000000..2cc803f
 +}
 diff --git a/app/usergate/usergate_test.go b/app/usergate/usergate_test.go
 new file mode 100644
-index 0000000..b4f82e2
+index 0000000..6de7b9c
 --- /dev/null
 +++ b/app/usergate/usergate_test.go
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,331 @@
 +package usergate
 +
 +import (
@@ -879,4 +936,91 @@ index 0000000..b4f82e2
 +	}
 +}
 +
++type noopWriter struct{}
 +
++func (noopWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	buf.ReleaseMulti(mb)
++	return nil
++}
++
++func makeBuf(size int) buf.MultiBuffer {
++	var mb buf.MultiBuffer
++	for size > 0 {
++		chunk := size
++		if chunk > buf.Size {
++			chunk = buf.Size
++		}
++		b := buf.New()
++		b.Resize(0, int32(chunk))
++		mb = append(mb, b)
++		size -= chunk
++	}
++	return mb
++}
++
++// 已有长连接在「不限速(0) -> 开启限速 -> 放开(0) -> 再次开启限速」的整个生命周期里都必须实时生效，
++// 且连接关闭且 rate==0 后桶被彻底回收不泄漏内存。
++func TestDynamicRateToggleOnExistingConn(t *testing.T) {
++	mg := &mockTrackerGate{rate: 0}
++	Install(mg)
++	defer Install(nil)
++
++	ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
++		Tag:    "node-dyn",
++		Source: net.TCPDestination(net.ParseAddress("198.51.100.9"), 40000),
++		User:   &protocol.MemoryUser{Email: "99.dyn-uuid"},
++	})
++	link := &transport.Link{Reader: eofReader{}, Writer: noopWriter{}}
++	done := Limit(ctx, link)
++	defer done()
++
++	// 1. 初始 rate=0，写 128KB 应当几乎零耗时。
++	t0 := time.Now()
++	if err := link.Writer.WriteMultiBuffer(makeBuf(128 * 1024)); err != nil {
++		t.Fatalf("unlimited write failed: %v", err)
++	}
++	if time.Since(t0) > 100*time.Millisecond {
++		t.Fatalf("expected fast unlimited write, took %v", time.Since(t0))
++	}
++
++	// 2. 运行中开启 32KB/s 限速（burst=32KB）：连续写 48KB 应当产生明显限速等待（~500ms）。
++	UpdateRate("node-dyn", "99.dyn-uuid", 32*1024)
++	t1 := time.Now()
++	if err := link.Writer.WriteMultiBuffer(makeBuf(48 * 1024)); err != nil {
++		t.Fatalf("throttled write 1 failed: %v", err)
++	}
++	if dt := time.Since(t1); dt < 250*time.Millisecond {
++		t.Fatalf("existing conn was NOT throttled after 0->32KB/s transition: dt=%v", dt)
++	}
++
++	// 3. 放开为 0 后立刻恢复全速，且不能销毁仍在使用的桶。
++	UpdateRate("node-dyn", "99.dyn-uuid", 0)
++	t2 := time.Now()
++	if err := link.Writer.WriteMultiBuffer(makeBuf(128 * 1024)); err != nil {
++		t.Fatalf("re-unlimited write failed: %v", err)
++	}
++	if time.Since(t2) > 100*time.Millisecond {
++		t.Fatalf("expected fast write after releasing rate, took %v", time.Since(t2))
++	}
++
++	// 4. 再次收紧到 32KB/s，同一条连接仍必须生效（证明放开时没有孤儿删除桶）。
++	UpdateRate("node-dyn", "99.dyn-uuid", 32*1024)
++	t3 := time.Now()
++	if err := link.Writer.WriteMultiBuffer(makeBuf(48 * 1024)); err != nil {
++		t.Fatalf("throttled write 2 failed: %v", err)
++	}
++	if dt := time.Since(t3); dt < 250*time.Millisecond {
++		t.Fatalf("existing conn was NOT re-throttled after 0->32KB/s second transition: dt=%v", dt)
++	}
++
++	// 5. 放开并关闭连接后，桶必须被自动清理，无内存泄漏。
++	UpdateRate("node-dyn", "99.dyn-uuid", 0)
++	done()
++	bucketsMu.Lock()
++	_, upStill := buckets["node-dyn|99.dyn-uuid|up"]
++	_, downStill := buckets["node-dyn|99.dyn-uuid|down"]
++	bucketsMu.Unlock()
++	if upStill || downStill {
++		t.Fatalf("expected buckets cleaned up after conn close at rate=0, up=%v down=%v", upStill, downStill)
++	}
++}

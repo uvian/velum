@@ -17,15 +17,21 @@ import (
 type fakeKernel struct {
 	mu       sync.Mutex
 	started  []panel.UserInfo
+	reloaded []panel.UserInfo
 	added    []panel.UserInfo
 	deleted  []panel.UserInfo
 	modified []panel.UserInfo
 	closed   bool
 }
 
-func (f *fakeKernel) Name() string                                    { return "fake" }
-func (f *fakeKernel) Supported(string) bool                           { return true }
-func (f *fakeKernel) Reload(context.Context, *panel.NodeConfig) error { return nil }
+func (f *fakeKernel) Name() string          { return "fake" }
+func (f *fakeKernel) Supported(string) bool { return true }
+func (f *fakeKernel) Reload(_ context.Context, _ *panel.NodeConfig, users []panel.UserInfo) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloaded = append([]panel.UserInfo(nil), users...)
+	return nil
+}
 func (f *fakeKernel) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -167,6 +173,7 @@ func TestSupervisorReconcileDropsStale(t *testing.T) {
 		baseCtx: base,
 		runners: map[int]*runner{},
 		cancels: map[int]context.CancelFunc{},
+		done:    map[int]chan struct{}{},
 	}
 	stopped := false
 	// 只放一条"假" runner（不真起循环），验证不在新列表里的会被取消。
@@ -184,6 +191,7 @@ func TestSupervisorReconcileDropsStale(t *testing.T) {
 		t.Fatal("节点 2 应被加入")
 	}
 	sup.stopAll()
+	sup.wg.Wait()
 }
 
 func TestOnEventSyncDevicesWhenEnabled(t *testing.T) {
@@ -196,5 +204,87 @@ func TestOnEventSyncDevicesWhenEnabled(t *testing.T) {
 	// 他节点已占用 1 台名额（20.0.0.1），本节点新 IP 应触发 ErrDeviceLimit。
 	if err := g.Admit(context.Background(), "node-7", "1.uuid-1", "30.0.0.1"); err != gate.ErrDeviceLimit {
 		t.Fatalf("expected ErrDeviceLimit from remote device sync, got %v", err)
+	}
+}
+
+func TestApply304RefreshesLastPullOKAndInPlaceUpMbps(t *testing.T) {
+	users := []panel.UserInfo{{ID: 1, UUID: "uuid-1", SpeedLimit: 100}}
+	r, g, k := testRunner(t, users)
+	r.metrics.LastPullOK.Store(0)
+
+	// 1) HTTP 304（changed=false, users=nil）必须刷新 LastPullOK 且不重启内核。
+	if err := r.apply(context.Background(), r.node, nil, false); err != nil {
+		t.Fatalf("apply 304: %v", err)
+	}
+	if r.metrics.LastPullOK.Load() == 0 {
+		t.Fatal("expected LastPullOK updated on HTTP 304 no-op pull")
+	}
+	if r.metrics.KernelRestarts.Load() != 0 {
+		t.Fatalf("unexpected kernel restart on 304")
+	}
+
+	// 2) Xray 节点修改 UpMbps 必须原地更新 Gate 限速，不重启内核。
+	next := *r.node
+	next.UpMbps = 25
+	if err := r.apply(context.Background(), &next, users, true); err != nil {
+		t.Fatalf("apply up_mbps: %v", err)
+	}
+	if r.metrics.KernelRestarts.Load() != 0 {
+		t.Fatalf("Xray UpMbps change must not restart kernel")
+	}
+	if got := g.Rate("node-7", "1.uuid-1"); got != 25*1000*1000/8 {
+		t.Fatalf("expected gate rate clamped to 25Mbps, got %d", got)
+	}
+
+	// 3) AuditBlockRules 变化必须触发 Reload，并且携带最新用户列表。
+	r.auditBlockRules = []string{"domain:blocked.example"}
+	newUsers := append(users, panel.UserInfo{ID: 2, UUID: "uuid-2"})
+	if err := r.apply(context.Background(), &next, newUsers, true); err != nil {
+		t.Fatalf("apply block rules: %v", err)
+	}
+	if r.metrics.KernelRestarts.Load() != 1 {
+		t.Fatalf("expected kernel reload when AuditBlockRules change")
+	}
+	if len(k.reloaded) != 2 {
+		t.Fatalf("expected Reload to receive latest 2 users, got %d", len(k.reloaded))
+	}
+}
+
+func TestSignalWSNeverDropsFalse(t *testing.T) {
+	r, _, _ := testRunner(t, nil)
+	r.signalWS(true)
+	r.signalWS(false)
+	select {
+	case v := <-r.wsUp:
+		if v != false {
+			t.Fatalf("expected latest state false, got %v", v)
+		}
+	default:
+		t.Fatal("expected state in wsUp channel")
+	}
+}
+
+func TestFingerIncludesCriticalFields(t *testing.T) {
+	base := &panel.NodeConfig{Protocol: "shadowsocks", Tag: "n1", ServerPort: 443, ListenIP: "0.0.0.0", Cipher: "2022-blake3-aes-128-gcm", ServerKey: "k1"}
+	same := *base
+	same.UpMbps = 500
+	if finger(base) != finger(&same) {
+		t.Fatal("Xray UpMbps change should not change finger")
+	}
+	diffCipher := *base
+	diffCipher.Cipher = "2022-blake3-aes-256-gcm"
+	if finger(base) == finger(&diffCipher) {
+		t.Fatal("Cipher change must change finger")
+	}
+	diffCert := *base
+	diffCert.CertConfig = &panel.CertConfig{CertFile: "/a.pem", KeyFile: "/a.key"}
+	if finger(base) == finger(&diffCert) {
+		t.Fatal("CertConfig change must change finger")
+	}
+	hy1 := &panel.NodeConfig{Protocol: "hysteria2", Tag: "h1", ServerPort: 443, UpMbps: 100}
+	hy2 := *hy1
+	hy2.UpMbps = 200
+	if finger(hy1) == finger(&hy2) {
+		t.Fatal("hysteria2 UpMbps change must change finger")
 	}
 }

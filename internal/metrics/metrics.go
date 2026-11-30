@@ -3,6 +3,7 @@ package metrics
 import (
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 )
@@ -10,23 +11,48 @@ import (
 // Registry 是最小可用的指标集合，刻意不引入 prometheus 依赖：
 // 输出格式就是 Prometheus 文本协议，抓取端无需任何适配。
 type Registry struct {
-	started        time.Time
-	Reloads        atomic.Int64
-	ReloadErrors   atomic.Int64
-	GateRejects    atomic.Int64
-	ActiveConns    atomic.Int64
-	Users          atomic.Int64
-	LastPullOK     atomic.Int64 // unix 秒
-	KernelRestarts atomic.Int64
-	AuditSent      atomic.Int64
-	AuditDropped   atomic.Int64
+	started          time.Time
+	version          atomic.Value // string
+	Reloads          atomic.Int64
+	ReloadErrors     atomic.Int64
+	GateRejects      atomic.Int64
+	ActiveConns      atomic.Int64
+	Users            atomic.Int64
+	LastPullOK       atomic.Int64 // unix 秒
+	KernelRestarts   atomic.Int64
+	AuditSent        atomic.Int64
+	AuditDropped     atomic.Int64
+	AuditBlockRules  atomic.Int64
+	RealityDestOK    atomic.Int64 // -1 未探测 / 0 异常 / 1 正常
+	RealityDestRTTMs atomic.Int64
 }
 
-func New() *Registry { return &Registry{started: time.Now()} }
+func New() *Registry {
+	r := &Registry{started: time.Now()}
+	r.RealityDestOK.Store(-1)
+	return r
+}
+
+// SetVersion 记录二进制版本号以暴露 xboard_core_build_info 指标。
+func (r *Registry) SetVersion(v string) {
+	if v != "" {
+		r.version.Store(v)
+	}
+}
+
+func escapeLabel(s string) string {
+	s = strings.ReplaceAll(s, `\`, `\\`)
+	s = strings.ReplaceAll(s, `"`, `\"`)
+	s = strings.ReplaceAll(s, "\n", `\n`)
+	return s
+}
 
 func (r *Registry) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+		if v, ok := r.version.Load().(string); ok && v != "" {
+			fmt.Fprintf(w, "# HELP xboard_core_build_info Build version metadata.\n# TYPE xboard_core_build_info gauge\nxboard_core_build_info{version=\"%s\"} 1\n", escapeLabel(v))
+		}
 		fmt.Fprintf(w, "# HELP xboard_core_uptime_seconds Process uptime.\n# TYPE xboard_core_uptime_seconds gauge\nxboard_core_uptime_seconds %d\n", int64(time.Since(r.started).Seconds()))
 		for _, m := range []struct {
 			name, help string
@@ -41,8 +67,13 @@ func (r *Registry) Handler() http.Handler {
 			{"xboard_core_kernel_restarts_total", "Kernel instance restarts.", r.KernelRestarts.Load()},
 			{"xboard_core_audit_sent_total", "Aggregated access audit records reported to panel.", r.AuditSent.Load()},
 			{"xboard_core_audit_dropped_total", "Access audit events or batches dropped under backpressure.", r.AuditDropped.Load()},
+			{"xboard_core_audit_block_rules", "Active domain/IP block rules synced from AccessAudit plugin.", r.AuditBlockRules.Load()},
 		} {
 			fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s gauge\n%s %d\n", m.name, m.help, m.name, m.name, m.v)
+		}
+		if ok := r.RealityDestOK.Load(); ok >= 0 {
+			fmt.Fprintf(w, "# HELP xboard_core_reality_dest_ok Whether REALITY dest TLS 1.3 health probe succeeded (1=ok, 0=degraded).\n# TYPE xboard_core_reality_dest_ok gauge\nxboard_core_reality_dest_ok %d\n", ok)
+			fmt.Fprintf(w, "# HELP xboard_core_reality_dest_rtt_ms REALITY dest TLS 1.3 handshake RTT in milliseconds.\n# TYPE xboard_core_reality_dest_rtt_ms gauge\nxboard_core_reality_dest_rtt_ms %d\n", r.RealityDestRTTMs.Load())
 		}
 	})
 }

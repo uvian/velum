@@ -241,3 +241,64 @@ func TestPrivateTargetRuleShape(t *testing.T) {
 		t.Fatalf("私网兜底规则缺段：%v（实际 %v）", want, first.IP)
 	}
 }
+
+func TestRoutingBareIPAndPrefixedMatchers(t *testing.T) {
+	n := realityNode(t)
+	n.Routes = []panel.Route{{
+		ID: 11,
+		Match: []string{
+			"1.1.1.1",
+			"2606:4700:4700::1111",
+			"full:exact.example.com",
+			"regexp:^ads\\..*\\.net$",
+			"keyword:tracker",
+			"domain:already.example.org",
+			"*.wild.example.org",
+		},
+		Action: "block",
+	}}
+	known := map[string]bool{outboundTagDirect: true, outboundTagBlock: true}
+	cfg, err := buildRouting(n, known, true)
+	if err != nil {
+		t.Fatalf("buildRouting: %v", err)
+	}
+	if cfg == nil || len(cfg.RuleList) != 2 {
+		t.Fatalf("expected 2 rules (domain + ip), got %+v", cfg)
+	}
+	var dom, ipr rawRouteRule
+	_ = json.Unmarshal(cfg.RuleList[0], &dom)
+	_ = json.Unmarshal(cfg.RuleList[1], &ipr)
+	if len(ipr.IP) != 2 || ipr.IP[0] != "1.1.1.1" || ipr.IP[1] != "2606:4700:4700::1111" {
+		t.Fatalf("bare IPv4/IPv6 not placed in IP rule: %+v", ipr.IP)
+	}
+	wantDom := []string{"full:exact.example.com", `regexp:^ads\..*\.net$`, "keyword:tracker", "domain:already.example.org", "domain:wild.example.org"}
+	if len(dom.Domain) != len(wantDom) {
+		t.Fatalf("domain rules mismatch: got %+v want %+v", dom.Domain, wantDom)
+	}
+	for i := range wantDom {
+		if dom.Domain[i] != wantDom[i] {
+			t.Fatalf("domain[%d]: got %q want %q", i, dom.Domain[i], wantDom[i])
+		}
+	}
+}
+
+func TestAuditBlockRulesResilientBuild(t *testing.T) {
+	t.Setenv("XRAY_LOCATION_ASSET", t.TempDir())
+	n := realityNode(t)
+	// 混入合法域名/IP 与坏正则、缺 dat 的 geosite、坏 CIDR：必须成功编译合法项，绝不拖垮节点。
+	n.AuditBlockRules = []string{
+		"*.torrent-tracker.test",
+		"full:bad.exact.test",
+		"203.0.113.99",
+		"regexp:[invalid-unclosed",
+		"geosite:missing-file",
+		"999.999.999.999/32",
+	}
+	cfg, err := Build(n, users())
+	if err != nil {
+		t.Fatalf("Build with AuditBlockRules (including malformed entries) failed: %v", err)
+	}
+	if len(cfg.App) != 7 {
+		t.Fatalf("expected router registered, apps=%d", len(cfg.App))
+	}
+}

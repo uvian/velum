@@ -1,8 +1,8 @@
 {
     "name": "用户访问审计与 REALITY 兼容增强",
     "code": "access_audit",
-    "version": "1.0.0",
-    "description": "接收 xboard-core 上报的分用户网站访问日志，支持 MariaDB 索引查询、违规域名标红与告警、定时自动清理，并内置零侵入 ClashMeta 订阅 support-x25519mlkem768 注入。",
+    "version": "1.1.0",
+    "description": "接收 xboard-core 上报的分用户网站访问日志，支持可视化看板、违规标红/告警、节点侧主动域名拦截联动，以及零侵入 ClashMeta 订阅 support-x25519mlkem768 注入。",
     "author": "xboard-core",
     "type": "feature",
     "require": {
@@ -14,6 +14,12 @@
             "default": true,
             "label": "启用访问审计入库",
             "description": "关闭后节点上报接口直接返回成功但不再写入数据库"
+        },
+        "enable_admin_button": {
+            "type": "boolean",
+            "default": true,
+            "label": "在 Xboard 后台注入「审计看板」快捷按钮",
+            "description": "零修改官方源码，自动在后台左侧菜单与本插件卡片中添加一键跳转至审计看板的入口（需刷新后台页面生效）"
         },
         "retention_days": {
             "type": "number",
@@ -31,7 +37,13 @@
             "type": "text",
             "default": "",
             "label": "违规域名规则（每行一条）",
-            "description": "支持精确/后缀匹配（example.com 或 *.example.com）、关键词（keyword:xxx）与正则（regex:^bad\\..+），# 开头为注释"
+            "description": "命中后在看板标红并可推送告警。支持域名/后缀（example.com 或 *.example.com）、关键词（keyword:xxx）、正则（regex:^bad\\..+）；行首加 block:（如 block:*.bad.com）可同时下发给节点主动拦截，# 开头为注释"
+        },
+        "block_rules": {
+            "type": "text",
+            "default": "",
+            "label": "节点主动拦截规则（每行一条）",
+            "description": "由 xboard-core 定时同步并在 Xray 路由层直接阻断（action=block）。支持域名/后缀（*.ads.com）、精确（full:a.com）、关键词（keyword:xxx）、正则（regexp:^ad\\..+）、IP/CIDR，# 开头为注释"
         },
         "alert_telegram": {
             "type": "boolean",

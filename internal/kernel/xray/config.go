@@ -1,6 +1,7 @@
 package xray
 
 import (
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 
 var (
 	logLevelVal         atomic.Value // string
+	outboundStrategyVal atomic.Value // string
 	allowPrivateTargets atomic.Bool
 	strictClientVer     atomic.Bool
 	sniffingEnabled     atomic.Bool
@@ -19,6 +21,7 @@ var (
 
 func init() {
 	logLevelVal.Store("warning")
+	outboundStrategyVal.Store("AsIs")
 }
 
 // SetLogLevel 设置 xray 内核日志级别（debug/info/warning/error）。空值保持默认。
@@ -39,7 +42,38 @@ func logConfig(level string) *applog.Config {
 	if level == "" {
 		level = "warning"
 	}
-	return (&conf.LogConfig{LogLevel: level}).Build()
+	cfg := &conf.LogConfig{LogLevel: level}
+	// 默认关闭 Xray 每连接一条的 stdout 访问日志，防止 journald / Docker 日志被刷爆并泄露目标域名；
+	// 仅在显式开启 debug 日志级别时放开（正常分用户审计走 usergate -> internal/audit 聚合管线）。
+	if !strings.EqualFold(level, "debug") {
+		cfg.AccessLog = "none"
+	}
+	return cfg.Build()
+}
+
+// SetOutboundStrategy 设置默认 direct 出站的 DomainStrategy（仅允许 Xray 支持的白名单值）。
+func SetOutboundStrategy(strategy string) {
+	switch strings.ToLower(strings.TrimSpace(strategy)) {
+	case "", "asis":
+		outboundStrategyVal.Store("AsIs")
+	case "useip":
+		outboundStrategyVal.Store("UseIP")
+	case "useipv4":
+		outboundStrategyVal.Store("UseIPv4")
+	case "useipv6":
+		outboundStrategyVal.Store("UseIPv6")
+	case "useipv4v6":
+		outboundStrategyVal.Store("UseIPv4v6")
+	case "useipv6v4":
+		outboundStrategyVal.Store("UseIPv6v4")
+	}
+}
+
+func currentOutboundStrategy() string {
+	if v, ok := outboundStrategyVal.Load().(string); ok && v != "" {
+		return v
+	}
+	return "AsIs"
 }
 
 // policyConfig 是所有 inbound 共用的 level-0 策略。

@@ -79,14 +79,24 @@ func (r *runner) socketOnce(ctx context.Context) error {
 	r.signalWS(true)
 	slog.Info("ws push connected")
 
-	stopPing := make(chan struct{})
-	defer close(stopPing)
+	c.SetReadIdle(wsReadIdle)
+
+	stopWatch := make(chan struct{})
+	defer close(stopWatch)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = c.Close()
+		case <-stopWatch:
+		}
+	}()
+
 	go func() {
 		t := time.NewTicker(wsPingEvery)
 		defer t.Stop()
 		for {
 			select {
-			case <-stopPing:
+			case <-stopWatch:
 				return
 			case <-ctx.Done():
 				return
@@ -102,11 +112,11 @@ func (r *runner) socketOnce(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := c.SetReadDeadline(time.Now().Add(wsReadIdle)); err != nil {
-			return err
-		}
 		raw, err := c.ReadMessage()
 		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return err
 		}
 		if err := r.onEvent(ctx, c, raw); err != nil {
@@ -116,10 +126,17 @@ func (r *runner) socketOnce(ctx context.Context) error {
 }
 
 func (r *runner) signalWS(up bool) {
-	select {
-	case r.wsUp <- up:
-	default:
-		// 上一状态还没被 loop 消费；丢掉这次通知没影响（状态是幂等的"当前值"）。
+	for {
+		select {
+		case r.wsUp <- up:
+			return
+		default:
+			// 槽位已有旧状态未消费时先丢弃旧值，再写入最新状态，确保断线 false 绝不会被吞掉。
+			select {
+			case <-r.wsUp:
+			default:
+			}
+		}
 	}
 }
 

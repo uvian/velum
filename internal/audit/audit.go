@@ -105,11 +105,23 @@ type aggKey struct {
 	action  string
 }
 
-// Collector 负责非阻塞接收数据面事件、按滑动窗口去重聚合、可选落本地滚动日志并批量上报面板。
+type sendJob struct {
+	nodeID  int
+	records []Record
+}
+
+const (
+	sendQueueCap        = 16
+	closeDrainTimeout   = 3 * time.Second
+	perBatchHTTPTimeout = 10 * time.Second
+)
+
+// Collector 负责非阻塞接收数据面事件、按滑动窗口去重聚合、可选落本地滚动日志并异步批量上报面板。
 type Collector struct {
 	cfg Config
 
 	ch      chan Event
+	sendCh  chan sendJob
 	dropped atomic.Int64
 	sent    atomic.Int64
 
@@ -125,22 +137,32 @@ type Collector struct {
 	recentAt int
 	recentN  int
 
-	stopOnce sync.Once
-	stopCh   chan struct{}
-	doneCh   chan struct{}
+	stopOnce     sync.Once
+	stopCh       chan struct{}
+	doneCh       chan struct{}
+	senderCtx    context.Context
+	senderCancel context.CancelFunc
+	senderDone   chan struct{}
 }
 
 func New(cfg Config) *Collector {
+	nc := normalizeConfig(cfg)
+	sctx, scancel := context.WithCancel(context.Background())
 	c := &Collector{
-		cfg:       normalizeConfig(cfg),
-		ch:        make(chan Event, 4096),
-		nodeIDs:   make(map[string]int),
-		reporters: make(map[int]ReportFunc),
-		backoff:   make(map[int]time.Time),
-		recent:    make([]Record, normalizeConfig(cfg).RecentSize),
-		stopCh:    make(chan struct{}),
-		doneCh:    make(chan struct{}),
+		cfg:          nc,
+		ch:           make(chan Event, 4096),
+		sendCh:       make(chan sendJob, sendQueueCap),
+		nodeIDs:      make(map[string]int),
+		reporters:    make(map[int]ReportFunc),
+		backoff:      make(map[int]time.Time),
+		recent:       make([]Record, nc.RecentSize),
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
+		senderCtx:    sctx,
+		senderCancel: scancel,
+		senderDone:   make(chan struct{}),
 	}
+	go c.senderLoop()
 	go c.run()
 	return c
 }
@@ -188,14 +210,26 @@ func (c *Collector) Dropped() int64 { return c.dropped.Load() }
 // Sent 返回成功上报给面板的聚合记录条数。
 func (c *Collector) Sent() int64 { return c.sent.Load() }
 
-// Close 优雅停止：尽量排空缓冲区并完成最后一拍上报后退出。
+// Close 优雅停止：排空本地缓冲并在有界超时（3s）内尽量冲刷最后一拍异步上报。
 func (c *Collector) Close() {
 	c.stopOnce.Do(func() { close(c.stopCh) })
 	<-c.doneCh
+	timer := time.NewTimer(closeDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-c.senderDone:
+	case <-timer.C:
+		c.senderCancel()
+		<-c.senderDone
+	}
+	c.senderCancel()
 }
 
 func (c *Collector) run() {
-	defer close(c.doneCh)
+	defer func() {
+		close(c.sendCh)
+		close(c.doneCh)
+	}()
 	pending := make(map[aggKey]*Record, 256)
 	tick := time.NewTicker(c.cfg.FlushInterval)
 	defer tick.Stop()
@@ -217,6 +251,40 @@ func (c *Collector) run() {
 				}
 			}
 		}
+	}
+}
+
+func (c *Collector) senderLoop() {
+	defer close(c.senderDone)
+	for job := range c.sendCh {
+		if c.senderCtx.Err() != nil {
+			c.dropped.Add(int64(len(job.records)))
+			continue
+		}
+		c.mu.RLock()
+		fn := c.reporters[job.nodeID]
+		until := c.backoff[job.nodeID]
+		c.mu.RUnlock()
+		if fn == nil || (!until.IsZero() && time.Now().Before(until)) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(c.senderCtx, perBatchHTTPTimeout)
+		err := fn(ctx, job.records)
+		cancel()
+		if err == nil {
+			c.sent.Add(int64(len(job.records)))
+			continue
+		}
+		if err == ErrEndpointNotFound {
+			// 面板未安装或未启用 AccessAudit 插件：静默退避 10 分钟，不刷错误日志。
+			c.mu.Lock()
+			c.backoff[job.nodeID] = time.Now().Add(10 * time.Minute)
+			c.mu.Unlock()
+			slog.Info("audit plugin endpoint not found on panel; backing off 10m", "node_id", job.nodeID)
+			continue
+		}
+		c.dropped.Add(int64(len(job.records)))
+		slog.Warn("audit report failed (dropped to protect dataplane)", "node_id", job.nodeID, "count", len(job.records), "err", err)
 	}
 }
 
@@ -315,25 +383,13 @@ func (c *Collector) flush(pending map[aggKey]*Record) {
 			if end > len(list) {
 				end = len(list)
 			}
-			batch := list[i:end]
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			err := fn(ctx, batch)
-			cancel()
-			if err == nil {
-				c.sent.Add(int64(len(batch)))
-				continue
+			batch := append([]Record(nil), list[i:end]...)
+			select {
+			case c.sendCh <- sendJob{nodeID: nodeID, records: batch}:
+			default:
+				c.dropped.Add(int64(len(batch)))
+				slog.Warn("audit send queue full (dropped batch to protect dataplane)", "node_id", nodeID, "count", len(batch))
 			}
-			if err == ErrEndpointNotFound {
-				// 面板未安装或未启用 AccessAudit 插件：静默退避 10 分钟，不刷错误日志。
-				c.mu.Lock()
-				c.backoff[nodeID] = time.Now().Add(10 * time.Minute)
-				c.mu.Unlock()
-				slog.Info("audit plugin endpoint not found on panel; backing off 10m", "node_id", nodeID)
-				break
-			}
-			c.dropped.Add(int64(len(batch)))
-			slog.Warn("audit report failed (dropped to protect dataplane)", "node_id", nodeID, "count", len(batch), "err", err)
-			break
 		}
 	}
 }

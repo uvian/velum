@@ -71,6 +71,8 @@ type NodeConfig struct {
 	// Tag 由 Client 填（面板不下发），用作 xray inbound tag / gate 分桶键。
 	Tag string          `json:"-"`
 	Raw json.RawMessage `json:"-"`
+	// AuditBlockRules 由 runner 从 AccessAudit 插件 API 同步，用于编译进 Xray block 路由。
+	AuditBlockRules []string `json:"-"`
 }
 
 // NodeInfo 是历史命名，保留别名免得调用点四处改签名。
