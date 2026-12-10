@@ -5,7 +5,9 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -33,8 +35,8 @@ import (
 	"github.com/xtls/xray-core/app/usergate"
 )
 
-// version 默认值，正式发版通过 -ldflags "-X main.version=v0.3.0" 注入真实版本号。
-var version = "0.3.0"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.3.1" 注入真实版本号。
+var version = "0.3.1"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -62,6 +64,9 @@ func main() {
 func run() error {
 	if hasArg("-smoke") {
 		return smoke()
+	}
+	if hasArg("-probe") || hasArg("--probe") {
+		return runProbe(context.Background(), os.Args[1:], os.Stdout)
 	}
 	if hasArg("-version") || hasArg("--version") {
 		fmt.Println(version)
@@ -190,7 +195,7 @@ func run() error {
 		// 面板可能在运行中改"这台机器管哪些节点"（sync.nodes），由 supervisor 增删。
 		sup.reconcile(ctx, cfg.Machine.NodeIDs)
 	} else {
-		sup.spawn(0, panel.New(cfg.Node.APIHost, cfg.Node.NodeID, cfg.Node.APIKey, cfg.Timeout()))
+		sup.spawn(0, panel.NewWithType(cfg.Node.APIHost, cfg.Node.NodeID, cfg.Node.NodeType, cfg.Node.APIKey, cfg.Timeout()))
 	}
 
 	srv := &http.Server{
@@ -819,8 +824,13 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		}
 		r.metrics.Users.Store(int64(len(users)))
 		slog.Info("kernel started", "kernel", k.Name(), "protocol", node.Protocol,
-			"tag", node.Tag, "network", node.Network, "port", node.ServerPort,
-			"users", len(users), "audit_block_rules", len(node.AuditBlockRules))
+			"security", securityLabel(node), "tag", node.Tag, "network", node.Network,
+			"port", node.ServerPort, "users", len(users), "api", apiModeLabel(r.client),
+			"audit_block_rules", len(node.AuditBlockRules))
+		if !slog.Default().Enabled(ctx, slog.LevelInfo) {
+			fmt.Fprintf(os.Stderr, "xboard-core: started tag=%s kernel=%s protocol=%s security=%s network=%s port=%d users=%d api=%s\n",
+				node.Tag, k.Name(), node.Protocol, securityLabel(node), node.Network, node.ServerPort, len(users), apiModeLabel(r.client))
+		}
 		if len(users) == 0 {
 			slog.Warn("node has no users from panel; every connection will be rejected",
 				"node", node.Tag, "hint", "check group_ids / transfer_enable / expired_at / banned (note: vanilla Xboard requires non-NULL expired_at)")
@@ -838,8 +848,13 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		r.users = users
 		r.metrics.Users.Store(int64(len(users)))
 		r.metrics.KernelRestarts.Add(1)
-		slog.Info("kernel reloaded", "tag", node.Tag, "network", node.Network, "port", node.ServerPort,
-			"audit_block_rules", len(node.AuditBlockRules))
+		slog.Info("kernel reloaded", "tag", node.Tag, "protocol", node.Protocol,
+			"security", securityLabel(node), "network", node.Network, "port", node.ServerPort,
+			"users", len(users), "audit_block_rules", len(node.AuditBlockRules))
+		if !slog.Default().Enabled(ctx, slog.LevelInfo) {
+			fmt.Fprintf(os.Stderr, "xboard-core: reloaded tag=%s kernel=%s protocol=%s security=%s network=%s port=%d users=%d api=%s\n",
+				node.Tag, k.Name(), node.Protocol, securityLabel(node), node.Network, node.ServerPort, len(users), apiModeLabel(r.client))
+		}
 		r.maybeProbeRealityLocked(ctx, node)
 
 	default:
@@ -1247,4 +1262,248 @@ func level(s string) slog.Level {
 		return slog.LevelError
 	}
 	return slog.LevelInfo
+}
+
+type probeResult struct {
+	NodeID            int    `json:"node_id"`
+	NodeType          string `json:"node_type,omitempty"`
+	APIMode           string `json:"api_mode"`
+	Protocol          string `json:"protocol"`
+	Security          string `json:"security"`
+	TLS               int    `json:"tls"`
+	Network           string `json:"network"`
+	ServerPort        int    `json:"server_port"`
+	Flow              string `json:"flow,omitempty"`
+	Cipher            string `json:"cipher,omitempty"`
+	SNI               string `json:"sni,omitempty"`
+	Users             int    `json:"users"`
+	RecommendedKernel string `json:"recommended_kernel"`
+	NeedsSingbox      bool   `json:"needs_singbox"`
+}
+
+func securityLabel(n *panel.NodeConfig) string {
+	if n == nil {
+		return "none"
+	}
+	switch n.TLS {
+	case panel.SecurityReality:
+		return "reality"
+	case panel.SecurityTLS:
+		return "tls"
+	default:
+		switch strings.ToLower(strings.TrimSpace(n.Protocol)) {
+		case "hysteria", "hysteria2", "hy2", "tuic", "anytls":
+			return "tls"
+		default:
+			return "none"
+		}
+	}
+}
+
+func apiModeLabel(c *panel.Client) string {
+	if c == nil {
+		return "v2"
+	}
+	if strings.HasPrefix(c.Tag(), "machine-") {
+		return "machine"
+	}
+	if nt := c.NodeType(); nt != "" {
+		return "v1-uniproxy(" + nt + ")"
+	}
+	return "v2"
+}
+
+func extractNodeSNI(n *panel.NodeConfig) string {
+	if n == nil {
+		return ""
+	}
+	if n.TLS == panel.SecurityReality {
+		if rs, err := n.Reality(); err == nil && rs != nil {
+			if names := rs.EffectiveServerNames(); len(names) > 0 {
+				return names[0]
+			}
+			if s := strings.TrimSpace(rs.Dest); s != "" {
+				return s
+			}
+		}
+	} else if len(n.TLSSettings) > 0 {
+		if ts, err := n.TLSCfg(); err == nil && ts != nil {
+			if s := strings.TrimSpace(ts.ServerName); s != "" {
+				return s
+			}
+			if len(ts.ServerNames) > 0 && strings.TrimSpace(ts.ServerNames[0]) != "" {
+				return strings.TrimSpace(ts.ServerNames[0])
+			}
+		}
+	}
+	if s := strings.TrimSpace(n.ServerName); s != "" {
+		return s
+	}
+	return strings.TrimSpace(n.Host)
+}
+
+func needsSingbox(proto string) bool {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "hysteria", "hysteria2", "hy2", "tuic", "anytls":
+		return true
+	default:
+		return false
+	}
+}
+
+// runProbe 探测面板实际返回的节点协议、端口、SNI 与可用用户数，供 install.sh 交互确认或运维排障使用。
+// 支持通过 -c 读取现有配置，或通过参数 / 环境变量（XBOARD_API_HOST / XBOARD_API_KEY / XBOARD_NODE_ID / XBOARD_NODE_TYPE）直接探测。
+func runProbe(ctx context.Context, args []string, out io.Writer) error {
+	filtered := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "-probe" || a == "--probe" {
+			continue
+		}
+		filtered = append(filtered, a)
+	}
+	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	var (
+		cfgPath    string
+		apiHost    string
+		apiKey     string
+		nodeID     int
+		nodeType   string
+		machineID  int
+		timeoutSec int
+		asJSON     bool
+	)
+	fs.StringVar(&cfgPath, "c", "", "config yaml path")
+	fs.StringVar(&cfgPath, "config", "", "config yaml path")
+	fs.StringVar(&apiHost, "api-host", "", "panel api host")
+	fs.StringVar(&apiKey, "api-key", "", "panel server token")
+	fs.IntVar(&nodeID, "node-id", 0, "panel node id")
+	fs.StringVar(&nodeType, "node-type", "", "optional panel node_type (uses V1 UniProxy when set)")
+	fs.IntVar(&machineID, "machine-id", 0, "optional machine id (uses V2 machine mode when > 0)")
+	fs.IntVar(&timeoutSec, "timeout", 15, "request timeout seconds")
+	fs.BoolVar(&asJSON, "json", false, "output JSON")
+	if err := fs.Parse(filtered); err != nil {
+		return fmt.Errorf("probe flags: %w", err)
+	}
+
+	if strings.TrimSpace(cfgPath) != "" {
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			return err
+		}
+		if cfg.Machine.Enabled {
+			if apiHost == "" {
+				apiHost = cfg.Machine.APIHost
+			}
+			if apiKey == "" {
+				apiKey = cfg.Machine.Token
+			}
+			if machineID == 0 {
+				machineID = cfg.Machine.MachineID
+			}
+			if nodeID == 0 && len(cfg.Machine.NodeIDs) > 0 {
+				nodeID = cfg.Machine.NodeIDs[0]
+			}
+		} else {
+			if apiHost == "" {
+				apiHost = cfg.Node.APIHost
+			}
+			if apiKey == "" {
+				apiKey = cfg.Node.APIKey
+			}
+			if nodeID == 0 {
+				nodeID = cfg.Node.NodeID
+			}
+			if nodeType == "" {
+				nodeType = cfg.Node.NodeType
+			}
+		}
+		if timeoutSec <= 0 {
+			timeoutSec = cfg.Node.Timeout
+		}
+	}
+
+	if apiHost == "" {
+		apiHost = strings.TrimSpace(os.Getenv("XBOARD_API_HOST"))
+	}
+	if apiKey == "" {
+		apiKey = strings.TrimSpace(os.Getenv("XBOARD_API_KEY"))
+	}
+	if nodeID == 0 {
+		if raw := strings.TrimSpace(os.Getenv("XBOARD_NODE_ID")); raw != "" {
+			if n, err := strconv.Atoi(raw); err == nil {
+				nodeID = n
+			}
+		}
+	}
+	if nodeType == "" {
+		nodeType = strings.TrimSpace(os.Getenv("XBOARD_NODE_TYPE"))
+	}
+	if apiHost == "" || apiKey == "" || nodeID <= 0 {
+		return fmt.Errorf("probe requires -api-host, -api-key (or XBOARD_API_KEY), and -node-id > 0 (or -c config.yaml)")
+	}
+	if timeoutSec <= 0 {
+		timeoutSec = 15
+	}
+
+	// 探测期间静默 resty 非致命重试验日志，避免污染 JSON 输出。
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError})))
+	defer slog.SetDefault(prev)
+
+	timeout := time.Duration(timeoutSec) * time.Second
+	var cli *panel.Client
+	apiMode := "v2"
+	if machineID > 0 {
+		cli = panel.NewMachine(apiHost, strconv.Itoa(machineID), nodeID, apiKey, timeout)
+		apiMode = "machine"
+	} else {
+		cli = panel.NewWithType(apiHost, nodeID, nodeType, apiKey, timeout)
+		if cli.NodeType() != "" {
+			apiMode = "v1-uniproxy"
+		}
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	node, _, err := cli.Config(pctx)
+	if err != nil {
+		return err
+	}
+	users, err := cli.Users(pctx)
+	if err != nil {
+		return err
+	}
+
+	sb := needsSingbox(node.Protocol)
+	kernelName := "xray"
+	if sb {
+		kernelName = "singbox"
+	}
+	res := probeResult{
+		NodeID:            nodeID,
+		NodeType:          cli.NodeType(),
+		APIMode:           apiMode,
+		Protocol:          node.Protocol,
+		Security:          securityLabel(node),
+		TLS:               node.TLS,
+		Network:           node.Network,
+		ServerPort:        node.ServerPort,
+		Flow:              node.Flow,
+		Cipher:            node.Cipher,
+		SNI:               extractNodeSNI(node),
+		Users:             len(users),
+		RecommendedKernel: kernelName,
+		NeedsSingbox:      sb,
+	}
+
+	if asJSON {
+		enc := json.NewEncoder(out)
+		enc.SetEscapeHTML(false)
+		return enc.Encode(res)
+	}
+	fmt.Fprintf(out, "node_id=%d api_mode=%s node_type=%s protocol=%s security=%s network=%s port=%d sni=%s users=%d kernel=%s\n",
+		res.NodeID, res.APIMode, res.NodeType, res.Protocol, res.Security, res.Network, res.ServerPort, res.SNI, res.Users, res.RecommendedKernel)
+	return nil
 }

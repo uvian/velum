@@ -224,3 +224,34 @@ gate: {max_conns_per_node: -10}
 		t.Fatal("expected negative max_conns_per_node to fail validation")
 	}
 }
+
+func TestNodeTypeAndSingboxConfig(t *testing.T) {
+	p := write(t, `
+node:
+  api_host: https://panel.example.com
+  node_id: 8
+  node_type: vless
+  api_key: secret
+kernel:
+  xray: true
+  singbox: true
+`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Node.NodeType != "vless" || !c.Kernel.Singbox {
+		t.Fatalf("unexpected yaml parse: node=%+v kernel=%+v", c.Node, c.Kernel)
+	}
+
+	t.Setenv("XBOARD_NODE_TYPE", "hysteria")
+	t.Setenv("XBOARD_KERNEL_SINGBOX", "false")
+	t.Setenv("XBOARD_KERNEL_SINGBOX_BINARY", "/usr/local/bin/sing-box")
+	c2, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load env override: %v", err)
+	}
+	if c2.Node.NodeType != "hysteria" || c2.Kernel.Singbox || c2.Kernel.SingboxBinary != "/usr/local/bin/sing-box" {
+		t.Fatalf("unexpected env override: node=%+v kernel=%+v", c2.Node, c2.Kernel)
+	}
+}

@@ -29,8 +29,12 @@ type LogConf struct {
 }
 
 type NodeConf struct {
-	APIHost   string `mapstructure:"ApiHost"`
-	NodeID    int    `mapstructure:"NodeID"`
+	APIHost string `mapstructure:"ApiHost"`
+	NodeID  int    `mapstructure:"NodeID"`
+	// NodeType 可选协议限定（如 vless / trojan / vmess / shadowsocks / hysteria / tuic / anytls）。
+	// 留空走官方 V2 接口；填写后走官方 V1 UniProxy 接口并携带 node_type，
+	// 用于绕开 Xboard 历史迁移导致的 code 与新节点 id 撞号（跨协议拉错节点）问题。
+	NodeType  string `mapstructure:"NodeType"`
 	APIKey    string `mapstructure:"ApiKey"`
 	Timeout   int    `mapstructure:"Timeout"`   // 秒，默认 15
 	Retry     int    `mapstructure:"Retry"`     // 默认 3
@@ -283,12 +287,23 @@ func (c *Conf) applyEnv() error {
 		} else if ok {
 			c.Node.NodeID = n
 		}
+		if v := envFirst("XBOARD_NODE_TYPE", "NODE_TYPE"); v != "" {
+			c.Node.NodeType = v
+		}
 	}
 
 	if n, ok, err := parseEnvInt("XBOARD_PULL_EVERY"); err != nil {
 		return err
 	} else if ok {
 		c.Node.PullEvery = n
+	}
+	if b, ok, err := parseEnvBool("XBOARD_KERNEL_SINGBOX"); err != nil {
+		return err
+	} else if ok {
+		c.Kernel.Singbox = b
+	}
+	if v := envFirst("XBOARD_KERNEL_SINGBOX_BINARY"); v != "" {
+		c.Kernel.SingboxBinary = v
 	}
 	if b, ok, err := parseEnvBool("XBOARD_REALITY_ALLOW_LEGACY_X25519"); err != nil {
 		return err
@@ -379,6 +394,7 @@ func (c *Conf) validate() error {
 	} else if c.Node.APIHost == "" || c.Node.NodeID == 0 {
 		return fmt.Errorf("node mode requires Node.ApiHost and Node.NodeID")
 	}
+	c.Node.NodeType = strings.TrimSpace(c.Node.NodeType)
 	if !c.Kernel.Xray && !c.Kernel.Singbox {
 		return fmt.Errorf("at least one kernel must be enabled")
 	}
@@ -466,6 +482,7 @@ var aliases = map[string]string{
 	"log.output":                         "Log.Output",
 	"node.api_host":                      "Node.ApiHost",
 	"node.node_id":                       "Node.NodeID",
+	"node.node_type":                     "Node.NodeType",
 	"node.api_key":                       "Node.ApiKey",
 	"node.timeout":                       "Node.Timeout",
 	"node.retry":                         "Node.Retry",

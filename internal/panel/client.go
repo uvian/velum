@@ -31,11 +31,12 @@ import (
 // 鉴权：query `token` + `node_id`（middleware ServerV2.php）。面板忽略 node_type，我们不发。
 // 机器模式：query `machine_id` + `token`，此时节点列表由 handshake 下发（M2 里程碑实现）。
 type Client struct {
-	base   string
-	token  string
-	node   int
-	machid string
-	http   *resty.Client
+	base     string
+	token    string
+	node     int
+	nodeType string
+	machid   string
+	http     *resty.Client
 
 	kaOnce sync.Once
 
@@ -48,31 +49,67 @@ type Client struct {
 }
 
 func New(base string, nodeID int, token string, timeout time.Duration) *Client {
-	cli := &Client{base: strings.TrimRight(base, "/"), token: token, node: nodeID}
+	return NewWithType(base, nodeID, "", token, timeout)
+}
+
+// NewWithType 创建支持可选 node_type 的节点客户端。
+// 当 nodeType 非空（如 "vless" / "trojan" / "vmess" / "shadowsocks" / "hysteria" / "tuic" / "anytls"）时，
+// 自动走 Xboard 的 V1 UniProxy 接口并携带 node_type 参数，绕开官方 ServerV2 按 code 优先匹配导致的跨协议撞号问题。
+func NewWithType(base string, nodeID int, nodeType, token string, timeout time.Duration) *Client {
+	cli := &Client{
+		base:     strings.TrimRight(base, "/"),
+		token:    token,
+		node:     nodeID,
+		nodeType: normalizeNodeType(nodeType),
+	}
 	c := resty.New().
 		SetTimeout(timeout).
 		SetRetryCount(2).
 		SetLogger(&redactedRestyLogger{client: cli}).
-		SetHeader("User-Agent", "xboard-core/0.1 (+https://github.com/cedar2025/Xboard)")
+		SetHeader("User-Agent", "xboard-core/0.3 (+https://github.com/uvian/xboard-core)")
 	cli.http = c
 	return cli
 }
 
-// NewMachine 返回机器模式客户端（一个 token 带多个节点）。
+// NewMachine 返回机器模式客户端（一个 token 带多个节点；官方 ServerV2 在机器模式下严格按 id 查，不会撞 code）。
 func NewMachine(base, machineID string, nodeID int, token string, timeout time.Duration) *Client {
 	c := New(base, nodeID, token, timeout)
 	c.machid = machineID
 	return c
 }
 
+func normalizeNodeType(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "":
+		return ""
+	case "hy2", "hysteria2":
+		return "hysteria"
+	case "ss", "ss2022":
+		return "shadowsocks"
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
 // NodeID 返回该客户端绑定的面板节点 ID。
 func (c *Client) NodeID() int { return c.node }
 
+// NodeType 返回客户端显式限定的协议类型（空表示默认走 V2 接口）。
+func (c *Client) NodeType() string { return c.nodeType }
+
+// useV1UniProxy 判断是否应使用带 node_type 限定的 V1 UniProxy 节点接口。
+func (c *Client) useV1UniProxy() bool {
+	return c.machid == "" && c.nodeType != ""
+}
+
 func (c *Client) query() map[string]string {
 	// 面板 V2 中间件除 handshake 外都要求 node_id；machine_id 只是额外的机器身份。
+	// 若显式设置了 node_type，则附加 node_type 让 V1 Server 中间件（及 AccessAudit）按协议精确过滤。
 	q := map[string]string{"token": c.token, "node_id": strconv.Itoa(c.node)}
 	if c.machid != "" {
 		q["machine_id"] = c.machid
+	} else if c.nodeType != "" {
+		q["node_type"] = c.nodeType
 	}
 	return q
 }
@@ -149,7 +186,11 @@ func (c *Client) Tag() string {
 // Config 拉节点配置。第二个返回值表示「配置真的变了」（面板 304 -> false）。
 // ETag 命中 304 时返回缓存副本，调用方据此跳过重建内核——这是节点进程最贵的操作。
 func (c *Client) Config(ctx context.Context) (*NodeConfig, bool, error) {
-	r, err := c.do(ctx, http.MethodGet, "/api/v2/server/config", func(req *resty.Request) *resty.Request {
+	path := "/api/v2/server/config"
+	if c.useV1UniProxy() {
+		path = "/api/v1/server/UniProxy/config"
+	}
+	r, err := c.do(ctx, http.MethodGet, path, func(req *resty.Request) *resty.Request {
 		return req.SetHeader("If-None-Match", c.etag()).ForceContentType("application/json")
 	})
 	if err != nil {
@@ -199,7 +240,11 @@ func (c *Client) AdoptConfig(raw []byte) (*NodeConfig, error) {
 // 早期社区后端用的 msgpack 头部在 PHP 侧没有任何读取点。这里发 Accept 而非伪造头，
 // 解码仍按响应 Content-Type 分派，将来面板真上 msgpack 也不用改代码。
 func (c *Client) Users(ctx context.Context) ([]UserInfo, error) {
-	r, err := c.do(ctx, http.MethodGet, "/api/v2/server/user", func(req *resty.Request) *resty.Request {
+	path := "/api/v2/server/user"
+	if c.useV1UniProxy() {
+		path = "/api/v1/server/UniProxy/user"
+	}
+	r, err := c.do(ctx, http.MethodGet, path, func(req *resty.Request) *resty.Request {
 		return req.SetHeader("If-None-Match", c.etagUser()).
 			SetHeader("Accept", "application/x-msgpack, application/json").
 			SetDoNotParseResponse(true)
@@ -241,12 +286,16 @@ func (c *Client) Users(ctx context.Context) ([]UserInfo, error) {
 
 // Report 发合并上报。空字段会被 omitempty 去掉，面板按 is_array && !empty 逐类处理，
 // 所以"只报流量"和"只报状态"都是合法调用——V2 相比 V1 的收益就在这里（一次 RTT）。
+// 当显式配置了 node_type（V1 UniProxy 协议限定模式）时，自动拆分为 push / alive / status 三条 V1 请求。
 func (c *Client) Report(ctx context.Context, rep *Report) error {
 	if rep == nil {
 		return nil
 	}
 	if len(rep.Traffic) == 0 && len(rep.Alive) == 0 && len(rep.Online) == 0 && rep.Status == nil {
 		return nil
+	}
+	if c.useV1UniProxy() {
+		return c.reportV1(ctx, rep)
 	}
 	r, err := c.do(ctx, http.MethodPost, "/api/v2/server/report", func(req *resty.Request) *resty.Request {
 		return req.SetBody(rep)
@@ -256,6 +305,49 @@ func (c *Client) Report(ctx context.Context, rep *Report) error {
 	}
 	if r.StatusCode() != http.StatusOK {
 		return fmt.Errorf("report: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
+	}
+	return nil
+}
+
+func (c *Client) reportV1(ctx context.Context, rep *Report) error {
+	// 1) 计费流量优先上报；若失败直接返回错误，触发上层把流量退回累加器（避免丢计费）。
+	if len(rep.Traffic) > 0 {
+		r, err := c.do(ctx, http.MethodPost, "/api/v1/server/UniProxy/push", func(req *resty.Request) *resty.Request {
+			return req.SetBody(rep.Traffic)
+		})
+		if err != nil {
+			return fmt.Errorf("POST v1 push: %w", redact(err))
+		}
+		if r.StatusCode() != http.StatusOK {
+			return fmt.Errorf("v1 push: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
+		}
+	}
+	// 2) 在线设备与负载状态：流量已落库，此处失败仅告警不返回错误，防止上层回滚导致重复计费。
+	if len(rep.Alive) > 0 {
+		r, err := c.do(ctx, http.MethodPost, "/api/v1/server/UniProxy/alive", func(req *resty.Request) *resty.Request {
+			return req.SetBody(rep.Alive)
+		})
+		if err != nil {
+			slog.Warn("panel v1 alive report failed", "err", redact(err))
+		} else if r.StatusCode() != http.StatusOK {
+			slog.Warn("panel v1 alive report status", "status", r.StatusCode())
+		}
+	}
+	if rep.Status != nil {
+		statusBody := map[string]any{
+			"cpu":  rep.Status.CPU,
+			"mem":  rep.Status.Mem,
+			"swap": rep.Status.Swap,
+			"disk": rep.Status.Disk,
+		}
+		r, err := c.do(ctx, http.MethodPost, "/api/v1/server/UniProxy/status", func(req *resty.Request) *resty.Request {
+			return req.SetBody(statusBody)
+		})
+		if err != nil {
+			slog.Warn("panel v1 status report failed", "err", redact(err))
+		} else if r.StatusCode() != http.StatusOK {
+			slog.Warn("panel v1 status report status", "status", r.StatusCode())
+		}
 	}
 	return nil
 }
@@ -376,7 +468,11 @@ func equalStringSlices(a, b []string) bool {
 
 // Handshake 拿 WS 推送通道。面板侧要求 server_ws_enable 打开且 NodeWorker 心跳存在，
 // 否则 websocket.enabled=false —— 此时退回纯轮询，功能不受影响。
+// 在 V1 协议限定模式（node_type 非空）下跳过 V2 WS，避免 V2 鉴权按 code 撞到其他协议节点。
 func (c *Client) Handshake(ctx context.Context) (*Handshake, error) {
+	if c.useV1UniProxy() {
+		return &Handshake{}, nil
+	}
 	r, err := c.do(ctx, http.MethodGet, "/api/v2/server/handshake", func(req *resty.Request) *resty.Request {
 		return req
 	})

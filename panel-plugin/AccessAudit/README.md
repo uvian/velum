@@ -1,4 +1,4 @@
-# AccessAudit v1.2.0 — Xboard 分用户访问审计与 REALITY / PQC 增强插件
+# AccessAudit v1.2.1 — Xboard 分用户访问审计与 REALITY / PQC 增强插件
 
 > 🔗 **快捷入口**：[一键打开用户访问审计看板](/plugin/access-audit/dashboard)
 
@@ -8,7 +8,7 @@
 
 1. **分用户访问网站日志入库与现代化可视化看板**：
    - 接收 `xboard-core` 节点端嗅探（TLS SNI / HTTP Host / QUIC）并窗口聚合后的 gzip 批量访问日志；
-   - 复用 Xboard 原生 `server.v2` 中间件鉴权（无需额外密钥）；
+   - 复用 Xboard 原生 `server.v2` 中间件鉴权（无需额外密钥），并支持 `node_type` 精确归属节点 ID（兼容历史迁移防撞号）；
    - 看板视觉与 Xboard 后台 shadcn/ui Slate 风格及亮/暗主题（`vite-ui-theme`）无缝统一，支持 Firefox/Chrome 容器凭据自动回退、快速分流标签（全部/仅违规/仅拦截/放行）、活跃筛选芯片、一键复制、骨架屏加载、吸顶表头、快捷键（`/`、`r`、`Esc`）与零外部依赖交互趋势图；
    - 零修改后台源码，自动在 Xboard 管理后台左侧菜单与本插件卡片注入「审计看板」一键跳转按钮（可在配置中开关）。
 2. **异常行为预警 + 看板一键封禁闭环**：

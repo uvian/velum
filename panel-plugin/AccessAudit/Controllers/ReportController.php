@@ -72,6 +72,21 @@ class ReportController extends Controller
         $node = $request->attributes->get('node_info');
         $authedNodeId = is_object($node) && isset($node->id) ? (int) $node->id : 0;
 
+        // 当节点显式携带 node_type（用于绕开 Xboard 历史迁移 code 与新节点 id 跨协议撞号）时，
+        // 按 (node_id, node_type) 精确定位真实节点 ID，确保审计日志归属正确。
+        $reqNodeType = trim((string) $request->input('node_type', ''));
+        $reqNodeId = $request->input('node_id');
+        if ($reqNodeType !== '' && $reqNodeId !== null && $reqNodeId !== '' && class_exists(\App\Services\ServerService::class)) {
+            try {
+                $resolved = \App\Services\ServerService::getServer($reqNodeId, $reqNodeType);
+                if (is_object($resolved) && isset($resolved->id)) {
+                    $authedNodeId = (int) $resolved->id;
+                }
+            } catch (\Throwable) {
+                // 回退到 server.v2 中间件原解析结果
+            }
+        }
+
         $matcher = new AuditRuleMatcher((string) ($cfg['violation_rules'] ?? ''));
         $alertTg = AuditConfig::toBool($cfg['alert_telegram'] ?? false, false);
         $now = time();
