@@ -6,10 +6,29 @@
 
 ## [Unreleased]
 
-计划中的下一阶段优先事项（见 [`docs/STATUS.md` §10.4](docs/STATUS.md)）：
-- **P0 日志脱敏补强**：为 `internal/panel/client.go` 的 `resty` 客户端注入脱敏 `Logger`，彻底拦截重试日志中 `resty` 默认打印的原始 `?token=` URL（10 天实机压测发现）。
-- **P1 插件看板鉴权与 Firefox 兼容性**：优先读取实时 `XBOARD_ACCESS_TOKEN`，遇到 `401/403` 自动清理失效的旧 `access_audit_admin_token` 并回退重试；侧边栏入口默认同标签页跳转以兼容 Firefox 容器扩展。
-- **P2 长期演进**：自动证书管理（ACME HTTP-01 / DNS-01）、多节点压测与单用户并发连接数上限、上游 `Xray-core` 持续追更。
+后续规划（见 [`docs/STATUS.md` §10.5](docs/STATUS.md)）：
+- 后量子纵深演进：待面板与主流客户端普及后支持 `REALITY mldsa65Seed` / `VLESS Encryption (mlkem768x25519plus)` 一键下发与订阅模板联动、服务端 ECH 下发评估。
+- 上游持续追更与多节点集群级可观测性增强。
+
+---
+
+## [v0.2.2] - 2026-12-10
+
+### Security & Fixed
+- **P0 `go-resty` 重试日志 token 脱敏**：在 `internal/panel/client.go` 中为 `resty.Client` 注入基于 `slog` 的自定义 `redactedRestyLogger`（通过 `SetLogger` 接管重试 WARN/ERROR/DEBUG 日志），在落盘前统一经过 `scrub()` 与当前客户端 `token` / `machine_id`（含 URL 编码形式）脱敏，彻底拦截瞬时超时/RST 重试时默认 logger 向 stderr 打印原始 `?token=` URL 的泄露路径，并补充端到端重试单测（`TestRedactedRestyLoggerLevels`、`TestRestyRetryLogsRedactToken`、`TestRestyRetryExhaustedRedactsMachineAndToken`）。
+- **P1 审计看板凭据回退与 Firefox 容器兼容（`AccessAudit v1.1.2`）**：
+  - `dashboard.blade.php` 改为严格优先读取实时 `XBOARD_ACCESS_TOKEN`（`localStorage` / `sessionStorage`），所有管理接口（`/stats`、`/logs`、`/export`、`/purge`）统一经 `fetchWithAuth` 顺次尝试候选凭据；遇 `401/403` 自动清理失效的旧手动键 `access_audit_admin_token` 并回退重试，顶栏展示命中的凭据来源，失败时展示已尝试凭据链路与自动清理提示，并支持跨标签页 `storage` 事件失效旧缓存与「重新自动识别」。
+  - `InjectAdminEntryMiddleware.php` 将左侧菜单与插件卡片的「审计看板」链接改为默认同标签页跳转（移除 `target="_blank"`，仍支持 `Ctrl`/中键新开），避免 Firefox 容器扩展下新开标签落入空白容器丢失 `XBOARD_ACCESS_TOKEN`；E2E `11e` 新增回归守卫。
+
+### Added
+- **P1 单用户并发连接数上限（`gate.max_conns_per_user`）与高并发限速压力验证**：
+  - `internal/gate` 新增 `MaxConnsPerUser`（默认 `0` 不限，支持 YAML `gate.max_conns_per_user`、环境变量 `XBOARD_GATE_MAX_CONNS_PER_USER` 与 `SIGHUP` 不中断热调整），超限时返回 `gate.ErrConnLimit` 并暴露独立 Prometheus 指标 `xboard_core_conn_limit_rejects_total`，防止单用户 BT/多线程下载器耗尽节点端口与 FD。
+  - 新增 48 协程高并发竞态压测（`TestGateHighConcurrencyStress`、`BenchmarkGateAdmitTrackRelease`）及 8 路并发流令牌桶限速精度集成测试（`TestMultiStreamRateLimitAccuracyAndConnLimit`，4 Mbps 目标实测稳态 499.98 KB/s，偏差 < 0.01%，8/8 流零饥饿且关闭后 `ActiveConns` 严格归零）。
+- **P2 节点侧 ACME 自动证书管理（HTTP-01 / DNS-01，`internal/certmgr`）**：
+  - 直接复用已引入的 `golang.org/x/crypto/acme`（零新增第三方云 SDK 依赖），按面板 `cert_config`（`cert_mode` / `mode` = `http` / `dns` / `self`）自动为非 REALITY TLS 节点（VLESS+TLS+xhttp / Trojan / AnyTLS / TUIC / Hysteria2）签发与续期 ECDSA P-256 证书，原子写盘（私钥 `0600`）并每 12 小时自动巡检续期后无缝重载内核，同时暴露 `xboard_core_cert_expiry_timestamp` 指标。
+  - HTTP-01 仅在校验窗口期按需启动并立即释放临时监听端口；DNS-01 内置原生 **Cloudflare v4 API**（兼容 `CF_DNS_API_TOKEN` / `CF_API_KEY`+`CF_API_EMAIL`，支持泛域名）与标准 **`httpreq` webhook** 协议，方便对接任意 DNS 服务商。
+- **P2 上游追更核查与后量子加密（PQC）评估**：
+  - 核对截至 2026-12-10 上游状态：`XTLS/Xray-core v26.11.9` 与 `cedar2025/Xboard d826a3b` 仍为最新正式基线，无契约漂移；将后量子加密（`X25519MLKEM768`、`REALITY mldsa65Seed`、`VLESS Encryption mlkem768x25519plus` 与 ECH）生态评估写入 [`docs/STATUS.md` §10.5](docs/STATUS.md)。
 
 ---
 

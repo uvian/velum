@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/xboard-ng/xboard-core/internal/audit"
+	"github.com/xboard-ng/xboard-core/internal/certmgr"
 	"github.com/xboard-ng/xboard-core/internal/config"
 	"github.com/xboard-ng/xboard-core/internal/gate"
 	"github.com/xboard-ng/xboard-core/internal/kernel"
@@ -30,8 +31,8 @@ import (
 	"github.com/xtls/xray-core/app/usergate"
 )
 
-// version 默认值，正式发版通过 -ldflags "-X main.version=v0.2.0" 注入真实版本号。
-var version = "0.2.0"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.2.2" 注入真实版本号。
+var version = "0.2.2"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -78,15 +79,29 @@ func run() error {
 	}
 
 	g := gate.NewWithOptions(gate.Options{
-		IPv6PrefixLen: cfg.Gate.IPv6PrefixLen,
-		IdleGrace:     time.Duration(cfg.Gate.IdleGraceSec) * time.Second,
-		IdleEvict:     time.Duration(cfg.Gate.IdleEvictSec) * time.Second,
+		IPv6PrefixLen:   cfg.Gate.IPv6PrefixLen,
+		IdleGrace:       time.Duration(cfg.Gate.IdleGraceSec) * time.Second,
+		IdleEvict:       time.Duration(cfg.Gate.IdleEvictSec) * time.Second,
+		MaxConnsPerUser: cfg.Gate.MaxConnsPerUser,
 	})
 	defer g.Close()
 	mx := metrics.New()
 	mx.SetVersion(version)
-	g.OnReject(func(error) { mx.GateRejects.Add(1) })
+	g.OnReject(func(err error) {
+		mx.GateRejects.Add(1)
+		if errors.Is(err, gate.ErrConnLimit) {
+			mx.ConnLimitRejects.Add(1)
+		}
+	})
 	g.OnRateChange(xray.UpdateUserRate)
+
+	cm := certmgr.New(certmgr.Options{
+		Dir:          cfg.Cert.Dir,
+		Email:        cfg.Cert.Email,
+		DirectoryURL: cfg.Cert.DirectoryURL,
+		HTTPListen:   cfg.Cert.HTTPListen,
+		RenewBefore:  time.Duration(cfg.Cert.RenewBeforeDays) * 24 * time.Hour,
+	})
 
 	aud := audit.New(audit.Config{
 		Enabled:       cfg.Audit.Enabled,
@@ -118,7 +133,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 支持 SIGHUP 热重载日志级别、出站策略与 REALITY 过渡兼容开关（不中断现有连接）。
+	// 支持 SIGHUP 热重载日志级别、出站策略、单用户并发连接上限与 REALITY 过渡兼容开关（不中断现有连接）。
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -134,9 +149,11 @@ func run() error {
 					continue
 				}
 				applyRuntimeKnobs(next)
+				g.SetMaxConnsPerUser(next.Gate.MaxConnsPerUser)
 				slog.Info("SIGHUP runtime config reloaded",
 					"log_level", next.Log.Level,
 					"outbound_strategy", next.Kernel.OutboundStrategy,
+					"max_conns_per_user", next.Gate.MaxConnsPerUser,
 					"reality_allow_legacy_x25519", next.Kernel.RealityAllowLegacyX25519)
 			}
 		}
@@ -146,6 +163,7 @@ func run() error {
 		cfg:     cfg,
 		gate:    g,
 		audit:   aud,
+		certs:   cm,
 		metrics: mx,
 		baseCtx: ctx,
 		runners: map[int]*runner{},
@@ -203,6 +221,7 @@ type supervisor struct {
 	cfg     *config.Conf
 	gate    *gate.Gate
 	audit   *audit.Collector
+	certs   *certmgr.Manager
 	metrics *metrics.Registry
 	baseCtx context.Context
 
@@ -217,6 +236,7 @@ type supervisor struct {
 func (s *supervisor) spawn(key int, client *panel.Client) {
 	r := newRunner(s.cfg, client, s.gate, s.metrics)
 	r.audit = s.audit
+	r.certs = s.certs
 	if s.audit != nil && client != nil {
 		reportPath := s.cfg.Audit.ReportPath
 		s.audit.RegisterNode(client.Tag(), client.NodeID(), func(ctx context.Context, recs []audit.Record) error {
@@ -386,6 +406,7 @@ type runner struct {
 	registry *kernel.Registry
 	gate     *gate.Gate
 	audit    *audit.Collector
+	certs    *certmgr.Manager
 	traffic  *traffic.Collector
 	metrics  *metrics.Registry
 
@@ -417,6 +438,9 @@ type runner struct {
 	rulesBackoffUntil time.Time
 	// lastProbeKey 记录上次探测的 REALITY tls_settings，变化时立即触发一次异步探活。
 	lastProbeKey string
+	// managedCert / managedCertFiles 保存当前由 certmgr 托管的 ACME 证书需求与落盘路径，供定期续期使用。
+	managedCert      *certmgr.Request
+	managedCertFiles [2]string
 }
 
 // handshake 问面板要不要走 WS 推送。拿不到就纯轮询，正确性不受影响：
@@ -491,6 +515,8 @@ func (r *runner) loop(ctx context.Context) error {
 
 	probeTick := time.NewTicker(6 * time.Hour)
 	defer probeTick.Stop()
+	certTick := time.NewTicker(12 * time.Hour)
+	defer certTick.Stop()
 
 	if err := r.pullOnce(ctx); err != nil {
 		slog.Warn("initial pull failed", "err", err)
@@ -528,6 +554,8 @@ func (r *runner) loop(ctx context.Context) error {
 				cp := *node
 				go r.probeReality(ctx, &cp)
 			}
+		case <-certTick.C:
+			go r.checkCertRenewal(ctx)
 		case every := <-r.resched:
 			r.pull = every
 			tick.Reset(every)
@@ -640,6 +668,53 @@ func (r *runner) pullOnce(ctx context.Context) error {
 	return r.apply(ctx, node, users, changed)
 }
 
+// checkCertRenewal 定期检查由 certmgr 托管的 TLS 证书是否临近过期；若触发续期成功则重载内核使新证书立即生效。
+func (r *runner) checkCertRenewal(ctx context.Context) {
+	if r.certs == nil {
+		return
+	}
+	r.applyMu.Lock()
+	req := r.managedCert
+	files := r.managedCertFiles
+	r.applyMu.Unlock()
+	if req == nil {
+		return
+	}
+	need, notAfter := r.certs.NeedsRenewal(files[0], files[1], req.Domain)
+	if !notAfter.IsZero() {
+		r.metrics.CertExpiryTimestamp.Store(notAfter.Unix())
+	}
+	if !need {
+		return
+	}
+	rctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	res, err := r.certs.Ensure(rctx, *req)
+	if err != nil {
+		slog.Warn("certmgr: automatic renewal failed", "domain", req.Domain, "mode", req.Mode, "err", err)
+		return
+	}
+	r.metrics.CertExpiryTimestamp.Store(res.NotAfter.Unix())
+	if !res.Issued {
+		return
+	}
+
+	r.applyMu.Lock()
+	defer r.applyMu.Unlock()
+	if r.kernel == nil || r.node == nil {
+		return
+	}
+	r.metrics.Reloads.Add(1)
+	if err := r.kernel.Reload(ctx, r.node, r.users); err != nil {
+		slog.Error("certmgr: kernel reload after cert renewal failed", "domain", req.Domain, "err", err)
+		r.metrics.ReloadErrors.Add(1)
+		return
+	}
+	r.metrics.KernelRestarts.Add(1)
+	slog.Info("certmgr: kernel reloaded with renewed TLS certificate",
+		"domain", req.Domain, "not_after", res.NotAfter.Format(time.RFC3339))
+}
+
 // apply 是唯一改内核/闸门状态的地方，由 applyMu 串行化（WS 事件与轮询会撞车）。
 func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo, changed bool) error {
 	r.applyMu.Lock()
@@ -651,9 +726,31 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		// 304：面板说用户没变，在 applyMu 保护下沿用最新本地快照。
 		users = r.users
 	}
-	// 不拷改 panel.Client 内部缓存的 *NodeConfig：在浅拷贝上合并同步到的主动封禁规则。
+	// 不拷改 panel.Client 内部缓存的 *NodeConfig：在浅拷贝上合并同步到的主动封禁规则与托管证书路径。
 	nodeCopy := *node
 	nodeCopy.AuditBlockRules = append([]string(nil), r.auditBlockRules...)
+	if req, ok := certmgr.FromNode(&nodeCopy); ok && r.certs != nil {
+		cctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+		res, err := r.certs.Ensure(cctx, *req)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("certmgr: %w", err)
+		}
+		var cc panel.CertConfig
+		if nodeCopy.CertConfig != nil {
+			cc = *nodeCopy.CertConfig
+		}
+		cc.CertFile = res.CertFile
+		cc.KeyFile = res.KeyFile
+		nodeCopy.CertConfig = &cc
+		r.managedCert = req
+		r.managedCertFiles = [2]string{res.CertFile, res.KeyFile}
+		r.metrics.CertExpiryTimestamp.Store(res.NotAfter.Unix())
+	} else {
+		r.managedCert = nil
+		r.managedCertFiles = [2]string{}
+		r.metrics.CertExpiryTimestamp.Store(0)
+	}
 	node = &nodeCopy
 
 	r.applyPanelIntervals(node)

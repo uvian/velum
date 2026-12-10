@@ -53,7 +53,8 @@ internal/config/          # YAML + 环境变量零配置加载与校验（含 Ga
 internal/panel/           # 官方原版 Xboard V2 契约（ETag + msgpack + gzip 审计上报）
 internal/kernel/          # 内核抽象（专注 Xray REALITY，sing-box 可选关闭）
 internal/kernel/xray/     # 配置构建（安全默认 + RouteOnly 域名嗅探）+ 热更新
-internal/gate/            # 防激增设备数（IPv6 /64 聚合 + 活跃连接追踪 + LRU 驱逐）+ 限速
+internal/gate/            # 防激增设备数（IPv6 /64 聚合 + 活跃连接追踪 + LRU 驱逐）+ 单用户并发连接上限 + 限速
+internal/certmgr/         # 节点侧 ACME 自动证书签发（HTTP-01 / DNS-01 Cloudflare & httpreq）与自动续期
 internal/audit/           # 非阻塞分用户访问审计采集、窗口去重聚合与批量上报
 internal/sysinfo/         # 面板 status 必填项（cpu/mem/swap/disk，零依赖）
 internal/traffic/         # 每用户流量计数与上报

@@ -14,10 +14,13 @@ import (
 // 面板侧的"在线设备"下一轮上报即消失，用户端表现为"连上即断"。
 var ErrDeviceLimit = errors.New("usergate: device limit exceeded")
 
+// ErrConnLimit 表示单用户活跃并发连接数超限（防 BT/多线程下载器耗尽端口与 FD）。
+var ErrConnLimit = errors.New("usergate: per-user concurrent connection limit exceeded")
+
 // ErrUnknownUser 表示用户已从面板删除但内核里还在（热更新窗口期）。
 var ErrUnknownUser = errors.New("usergate: user not found")
 
-// Options 控制设备数统计与防激增行为。零值项自动取安全默认值。
+// Options 控制设备数统计、防激增与单用户并发连接限制行为。零值项自动取安全默认值。
 type Options struct {
 	// IPv6PrefixLen 将 IPv6 源地址按前缀聚合为同一设备（默认 64，解决 RFC 8981 隐私地址轮换导致的设备数激增）。
 	// 设为 128 则按单地址精确计数。
@@ -27,12 +30,14 @@ type Options struct {
 	// IdleEvict 用户达到 device_limit 且新 IP 接入时，若存在活跃连接数为 0 且空闲超过该时长的旧 IP，
 	// 则自动 LRU 驱逐最老空闲 IP 并放行新 IP（默认 15s，解决手机切 5G/Wi-Fi 或 CGNAT 换 IP 被误杀）。
 	IdleEvict time.Duration
-	// ActiveMaxStale 活跃连接计数未归零时的最长保活兜底（防止异常链路丢 Release 回调导致永久占位，默认 10m）。
+	// ActiveMaxStale 活跃连接计数未归零时的最长保活兜底（防止异常链路丢 Release 回调导致永久占位，默认 24h）。
 	ActiveMaxStale time.Duration
 	// RemoteTTL 跨节点全局设备快照（sync.devices）的有效期（默认 90s）。
 	RemoteTTL time.Duration
 	// SweepInterval 后台清扫周期（默认 30s）。
 	SweepInterval time.Duration
+	// MaxConnsPerUser 单用户在本节点允许的最大活跃并发连接数（0 = 不限）。
+	MaxConnsPerUser int
 	// Now 可注入时钟（测试用）；nil 时使用 time.Now。
 	Now func() time.Time
 }
@@ -121,13 +126,14 @@ type Limits struct {
 type Gate struct {
 	opts Options
 
-	mu     sync.Mutex
-	nodes  map[string]*nodeLimits // tag -> 节点级限制
-	users  map[string]*userState  // tag>email -> 状态
-	byUID  map[string]string      // tag>uid -> tag>email 索引（供跨节点 sync.devices 快速查找）
-	seenAt map[string]time.Time   // tag>email -> 最近一次 Admit
-	stop   chan struct{}
-	once   sync.Once
+	mu              sync.Mutex
+	maxConnsPerUser int
+	nodes           map[string]*nodeLimits // tag -> 节点级限制
+	users           map[string]*userState  // tag>email -> 状态
+	byUID           map[string]string      // tag>uid -> tag>email 索引（供跨节点 sync.devices 快速查找）
+	seenAt          map[string]time.Time   // tag>email -> 最近一次 Admit
+	stop            chan struct{}
+	once            sync.Once
 
 	// onReject 在拒绝连接时回调（metrics 计数用），可为 nil。
 	onReject func(err error)
@@ -154,22 +160,45 @@ type userState struct {
 	cleared map[string]time.Time // 最近本节点刚驱逐/过期的 IP，防 sync.devices 延迟回声复活
 }
 
+func (st *userState) activeConnsLocked() int {
+	total := 0
+	for _, is := range st.ips {
+		total += is.activeConns
+	}
+	return total
+}
+
 func New() *Gate {
 	return NewWithOptions(Options{})
 }
 
 func NewWithOptions(opts Options) *Gate {
 	o := defaultOptions(opts)
+	maxConns := o.MaxConnsPerUser
+	if maxConns < 0 {
+		maxConns = 0
+	}
 	g := &Gate{
-		opts:   o,
-		nodes:  make(map[string]*nodeLimits),
-		users:  make(map[string]*userState),
-		byUID:  make(map[string]string),
-		seenAt: make(map[string]time.Time),
-		stop:   make(chan struct{}),
+		opts:            o,
+		maxConnsPerUser: maxConns,
+		nodes:           make(map[string]*nodeLimits),
+		users:           make(map[string]*userState),
+		byUID:           make(map[string]string),
+		seenAt:          make(map[string]time.Time),
+		stop:            make(chan struct{}),
 	}
 	go g.sweeper()
 	return g
+}
+
+// SetMaxConnsPerUser 热更新单用户最大活跃并发连接数（0 = 不限），支持 SIGHUP 不中断调整。
+func (g *Gate) SetMaxConnsPerUser(n int) {
+	if n < 0 {
+		n = 0
+	}
+	g.mu.Lock()
+	g.maxConnsPerUser = n
+	g.mu.Unlock()
 }
 
 // OnReject 注册拒绝回调。只应设置一次（main 启动时），不做并发保护。
@@ -377,7 +406,7 @@ func (g *Gate) SyncRemoteDevices(tag string, byUser map[int][]string) {
 	}
 }
 
-// Admit 是数据面热路径：做 IP 规范化、活跃连接/宽限期设备数判定与空闲旧 IP LRU 驱逐。
+// Admit 是数据面热路径：做 IP 规范化、单用户并发连接数限流、活跃连接/宽限期设备数判定与空闲旧 IP LRU 驱逐。
 func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	ip := NormalizeIP(rawIP, g.opts.IPv6PrefixLen)
 
@@ -391,6 +420,13 @@ func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	}
 	now := g.opts.Now()
 	g.seenAt[k] = now
+
+	if g.maxConnsPerUser > 0 && st.activeConnsLocked() >= g.maxConnsPerUser {
+		g.pruneUserLocked(st, now)
+		if st.activeConnsLocked() >= g.maxConnsPerUser {
+			return g.rejectHeld(ErrConnLimit)
+		}
+	}
 
 	if ip == "" {
 		return nil

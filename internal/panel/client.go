@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -47,11 +48,14 @@ type Client struct {
 }
 
 func New(base string, nodeID int, token string, timeout time.Duration) *Client {
+	cli := &Client{base: strings.TrimRight(base, "/"), token: token, node: nodeID}
 	c := resty.New().
 		SetTimeout(timeout).
 		SetRetryCount(2).
+		SetLogger(&redactedRestyLogger{client: cli}).
 		SetHeader("User-Agent", "xboard-core/0.1 (+https://github.com/cedar2025/Xboard)")
-	return &Client{base: strings.TrimRight(base, "/"), token: token, node: nodeID, http: c}
+	cli.http = c
+	return cli
 }
 
 // NewMachine 返回机器模式客户端（一个 token 带多个节点）。
@@ -413,6 +417,49 @@ var secretPattern = regexp.MustCompile(`(?i)((?:token|api_key|machine_id)=)[^&\s
 
 func scrub(s string) string {
 	return secretPattern.ReplaceAllString(s, "${1}<redacted>")
+}
+
+// redactedRestyLogger 接管 go-resty 内部日志（含瞬时超时/RST 触发重试时的 WARN/ERROR），
+// 先清洗 query 参数与当前客户端密钥再交给 slog，彻底杜绝 resty 默认 logger 向 stderr 泄露 ?token=。
+type redactedRestyLogger struct {
+	client *Client
+	log    *slog.Logger // nil 时动态取 slog.Default()
+}
+
+func (l *redactedRestyLogger) target() *slog.Logger {
+	if l != nil && l.log != nil {
+		return l.log
+	}
+	return slog.Default()
+}
+
+func (l *redactedRestyLogger) sanitize(format string, v ...any) string {
+	msg := scrub(fmt.Sprintf(format, v...))
+	if l == nil || l.client == nil {
+		return msg
+	}
+	for _, raw := range []string{l.client.token, l.client.machid} {
+		if len(raw) < 4 {
+			continue
+		}
+		msg = strings.ReplaceAll(msg, raw, "<redacted>")
+		if esc := url.QueryEscape(raw); esc != raw {
+			msg = strings.ReplaceAll(msg, esc, "<redacted>")
+		}
+	}
+	return msg
+}
+
+func (l *redactedRestyLogger) Errorf(format string, v ...any) {
+	l.target().Error("panel http", "msg", l.sanitize(format, v...))
+}
+
+func (l *redactedRestyLogger) Warnf(format string, v ...any) {
+	l.target().Warn("panel http", "msg", l.sanitize(format, v...))
+}
+
+func (l *redactedRestyLogger) Debugf(format string, v ...any) {
+	l.target().Debug("panel http", "msg", l.sanitize(format, v...))
 }
 
 func truncate(b []byte, n int) string {
