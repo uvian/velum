@@ -1,7 +1,7 @@
 {
     "name": "用户访问审计与 REALITY/PQC 增强",
     "code": "access_audit",
-    "version": "1.2.0",
+    "version": "1.2.1",
     "description": "接收 xboard-core 上报的分用户网站访问日志，支持可视化看板、异常行为告警、看板一键封禁联动、节点侧主动域名拦截，以及零侵入 ClashMeta/VLESS 后量子（MLKEM768 / ML-DSA-65 / VLESS Encryption）订阅增强。",
     "author": "xboard-core",
     "type": "feature",

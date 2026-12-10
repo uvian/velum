@@ -1,7 +1,7 @@
 # 现状清单：已实现 / 未实现 / 怎么验
 
-> **当前正式版本：`v0.3.0`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.2.0`，内核基线 `XTLS/Xray-core v26.11.9`）。
-> 已通过全量单元测试（`-race`）、`govulncheck`、**30/30 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、主动域名拦截闭环、看板一键封禁 API 与后台一键入口同标签页内联注入），并在 Debian 12 实机完成 **10.35 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段路线见文末 **[§10](#10-v010--v030-生产化里程碑10-天实机长稳验证与演进路线)**；与原 `cedar2025/Xboard-Node` 的全面量化对比与替代评定见 [`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
+> **当前正式版本：`v0.3.1`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.2.1`，内核基线 `XTLS/Xray-core v26.11.9`）。
+> 已通过全量单元测试（`-race`）、`govulncheck`、**30/30 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、主动域名拦截闭环、看板一键封禁 API 与后台一键入口同标签页内联注入），并在 Debian 12 实机完成 **10.35 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段路线见文末 **[§10](#10-v010--v031-生产化里程碑10-天实机长稳验证与演进路线)**；与原 `cedar2025/Xboard-Node` 的全面量化对比与替代评定见 [`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 *(以下 §1–§9 保留早期从零构建、契约核对与安全复核的完整历史证据记录。)*
 
@@ -465,7 +465,7 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 
 ---
 
-## 10. `v0.1.0` ~ `v0.3.0` 生产化里程碑、10 天实机长稳验证与演进路线（2026-11-29 ~ 2026-12-10）
+## 10. `v0.1.0` ~ `v0.3.1` 生产化里程碑、10 天实机长稳验证与演进路线（2026-11-29 ~ 2026-12-10）
 
 ### 10.1 架构定型与已交付版本
 
@@ -476,6 +476,7 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | **`v0.2.1`** | #5 | 实机定位生产 Nginx `location ~ .*\.(js\|css)$` 拦截动态 `.js` 路由导致 404 的问题，将后台入口脚本改为 HTML 内联 `<script data-access-audit-entry="1">` 注入（`AccessAudit v1.1.1`）；发布产物切换为标准 **`xboard-plugin-AccessAudit.zip`**，支持 Xboard 后台「上传插件」一键覆盖升级。 |
 | **`v0.2.2`** | #7 | 完成 P0 `go-resty` 重试日志 token/machine_id 脱敏；P1 `AccessAudit v1.1.2` 看板凭据回退与 Firefox 容器同标签页兼容；P1 单用户并发连接数上限 `gate.max_conns_per_user`（`SIGHUP` 热调 + 48 协程/8 路并发限速精度压测）；P2 节点侧零额外云 SDK 依赖的 ACME 自动证书管理（`internal/certmgr`：HTTP-01 / DNS-01 Cloudflare & `httpreq` / 自签与自动续期热重载）。 |
 | **`v0.3.0`** | #8 | **后量子（PQC）纵深防御全面闭环**：REALITY `dest` 探活增加 `X25519MLKEM768` 曲线检测与证书链 DER 体量校验（`>= 3500B` ML-DSA-65 护栏）；修复 VLESS PQ `decryption` 前缀语法；接入非 REALITY TLS 服务端 ECH（兼容官方 `tls_settings.ech` 对象、独立字段与 `@file` PEM）；`AccessAudit v1.2.0` 支持按客户端 UA 精准注入 `pqv` / `VLESS Encryption`。**安全与运行时加固**：`usergate.KickUser/KickNode` 实现用户删除/封禁/到期/换 UUID 即时踢断存量连接；新增节点级并发上限 `gate.max_conns_per_node` 与本地 API 可选 Bearer Token（`api.token`）；升级 Grafana 看板模板与全部 GitHub Actions 至 **Node 24 原生版本**。**看板运营闭环与 UI 升级**：异常行为预警横幅、看板一键封禁与规则管理弹窗（`/admin/block-rules`）、快速分流标签、筛选芯片、一键复制、骨架屏、吸顶表头与快捷键。完成与原 `cedar2025/Xboard-Node` 的全面量化对比评定（[`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)）。 |
+| **`v0.3.1`** | #9 | **跨协议防撞号与同机多端口多实例部署**：针对旧版迁移面板 `code` 与新节点 `id` 撞号痛点，新增 `node.node_type`（`XBOARD_NODE_TYPE`）自动切换官方 V1 UniProxy 接口按协议精确拉取与分拆上报（零改面板库/源码），同步升级 `AccessAudit v1.2.1` 按 `(node_id, node_type)` 精确归属审计日志；内置 `xboard-core -probe` 命令并在 `scripts/install.sh` 写入配置前实时拉取协议/安全模式/端口/SNI/用户数供交互核对与协议重选；支持同机按 `--name` 或交互向导部署多个不同端口独立实例（隔离 systemd 单元、YAML、审计日志、证书目录与顺延 `8091+` 监控端口，多实例联动 `--upgrade`/`--rollback`/`--uninstall`）；默认 `warning` 日志下启动/重载输出单行协议端口摘要。 |
 
 ### 10.2 自动化质量门禁现状
 

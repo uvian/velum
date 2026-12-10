@@ -12,6 +12,19 @@
 
 ---
 
+## [v0.3.1] - 2026-12-10
+
+### Added — 面板协议实时探测确认、`node_type` 跨协议防撞号与同机多端口多实例
+- **显式协议限定（`node.node_type` / `XBOARD_NODE_TYPE`）**：针对从旧版 V2board/Xboard 迁移的面板中「老节点 `code` 与新节点 `id` 相同，官方 V2 `ServerV2` 中间件忽略 `node_type` 且按 `code` 优先匹配导致跨协议拉错节点」的真实生产痛点，`internal/panel/client.go` 新增 `NewWithType()` 与 V1 UniProxy 自动切换（`/api/v1/server/UniProxy/{config,user,push,alive,status}`，自动携带 `node_type` 并拆分流量/在线/负载上报；计费 `push` 失败返回错误触发上层回滚，`alive`/`status` 失败仅告警防重复计费）。无需修改面板数据库或源码，即可精确命中任意协议节点（`vless` / `trojan` / `vmess` / `shadowsocks` / `hysteria` / `tuic` / `anytls`）。
+- **内置 `-probe` 协议探测命令**：`xboard-core -probe [-c config.yaml | -api-host ... -node-id ... -node-type ...] [-json]` 直接复用节点内置 HTTP 客户端从面板拉取真实返回的协议、安全模式（`reality`/`tls`/`none`）、传输方式、监听端口、SNI、可用用户数与推荐内核（`xray`/`singbox`），零 Python/curl 依赖且不受 WAF `Python-urllib` 拦截。
+- **引导式安装脚本 `scripts/install.sh` 全面升级**：
+  - **安装前实时探测与交互确认**：写入配置前自动调用 `xboard-core -probe -json` 展示从面板实际拉取的协议/安全/端口/SNI/用户数，并做宿主机端口占用与 0 用户预警；若与面板配置不符，可当场在菜单中点选实际协议通过 `node_type` 重新拉取直至确认；针对 `hysteria`/`tuic`/`anytls` 自动开启 `kernel.singbox: true`，非 REALITY 节点自动跳过冗余的 `legacy_x25519` 询问。
+  - **同机多端口多节点部署**：再次运行脚本检测到默认实例后，自动引导选择「新增独立节点实例（同机不同端口并跑）」或「覆盖重装默认实例」，并支持 `--name <inst>`、`--node-type <proto>`、`--api-listen <ip:port>`、`--singbox true|false`。每个实例自动隔离 systemd 服务（`xboard-core-<name>.service`）、配置文件（`/etc/xboard-core/<name>.yaml`）、审计日志、ACME 证书/sing-box 状态目录以及本地监控端口（自动顺延分配 `127.0.0.1:8091+`）；Docker 模式同样支持独立目录 `/opt/xboard-core-<name>` 与容器名；`--upgrade` / `--rollback` / `--uninstall` 全面适配多实例批量/单实例管理。
+- **启动/重载关键摘要可见性**：即使在生产默认 `log.level: warning` 下，`runner.apply` 启动或重载内核后仍向 stderr 输出一行精简摘要（`xboard-core: started tag=... kernel=... protocol=... security=... network=... port=... users=... api=...`），排障一目了然。
+- **`AccessAudit v1.2.1` 审计归属防撞号**：`ReportController::store()` 在请求携带 `node_type` 时同步通过 `ServerService::getServer($nodeId, $nodeType)` 精确定位真实节点 ID，防止历史迁移 `code` 撞号导致审计日志归属到旧协议节点。
+
+---
+
 ## [v0.3.0] - 2026-12-10
 
 ### Added — 后量子（PQC）纵深防御

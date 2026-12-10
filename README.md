@@ -22,16 +22,21 @@
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash
 ```
 
-按提示依次输入面板地址、通讯密钥、节点 ID、是否开启 REALITY 过渡兼容与访问审计即可自动完成安装与健康检查；同时内置运维命令：
+按提示依次输入面板地址、通讯密钥与节点 ID 后，脚本会**先向面板实时拉取该节点的协议/安全模式/端口/可用用户数供你核对确认**（若因历史迁移 `code` 撞号拉错协议，可当场选择面板实际协议走官方 V1 UniProxy 接口精确匹配，无需改库），也支持**再次运行脚本在同一台机器上按不同端口并行部署多个独立节点实例**；同时内置运维命令：
 
 ```bash
-# 仅升级程序/镜像（保留配置，自动备份 .bak）
+# 仅升级程序/镜像并重启全部实例（保留配置，自动备份 .bak）
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --upgrade
-# 10 秒回滚到上一个版本
+# 10 秒回滚到上一个版本（自动恢复全部实例）
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --rollback
-# 无人值守批量部署
+# 同机部署第二个独立节点实例（不同端口，自动分配独立 systemd 服务与监控端口）
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
-  sudo bash -s -- --yes --mode systemd --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 40 --audit true --legacy-x25519 false
+  sudo bash -s -- --name node-9 --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 9 --node-type trojan
+# 无人值守批量部署（可选 --node-type 精确限定协议）
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
+  sudo bash -s -- --yes --mode systemd --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 8 --node-type vless --audit true --legacy-x25519 false
+# 随时探测核验现有配置实际从面板拉到的协议/端口/用户数
+sudo xboard-core -probe -c /etc/xboard-core/config.yaml
 ```
 
 ### 方式 2：Docker Compose（零配置文件 `.env` 驱动）
@@ -62,7 +67,7 @@ internal/traffic/         # 每用户流量计数与上报
 internal/metrics/         # Prometheus 指标（含 PQC/证书/踢断/限流）+ 健康检查 + /audit/recent
 third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（含活跃连接即时踢断，源码不入库）
 third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
-panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.2.0（异常预警 + 一键封禁闭环 + UA 感知 PQC 订阅增强）
+panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.2.1（异常预警 + 一键封禁闭环 + UA 感知 PQC 订阅增强 + node_type 防撞号）
 deploy/                   # 生产加固 systemd 服务文件与 Grafana Prometheus 监控面板模板（含 v0.3.0 PQC/安全面板）
 Dockerfile                # 多阶段与预编译双目标镜像定义（linux/amd64, linux/arm64）
 docker-compose.yml        # 开箱即用 host 网络模式 Compose 模板（配合 .env.example）
