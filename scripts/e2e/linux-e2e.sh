@@ -704,10 +704,35 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
      && ! echo "$ADMIN_HTML" | grep -q "target = '_blank'" \
      && echo "$STATS_JSON" | grep -q '"timeline"' \
      && echo "$STATS_JSON" | grep -q '"blocked_rows"' \
+     && echo "$STATS_JSON" | grep -q '"anomaly_alerts"' \
      && echo "$STATS_JSON" | grep -q '"active_block_rules":1'; then
-    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，同标签页兼容 Firefox 容器）+ stats timeline/blocked_rows 全部通过"
+    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，同标签页兼容 Firefox 容器）+ stats timeline/blocked_rows/anomaly_alerts 全部通过"
   else
     bad "11e 后台入口内联注入或 stats 接口异常：admin_path=$ADMIN_PATH stats=$(echo "$STATS_JSON" | head -c 220)"
+  fi
+
+  # 11f) 看板一键封禁规则管理 API（GET + POST add/remove）与 v0.3.0 新增 Prometheus 指标验证
+  BR_GET=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/block-rules" || true)
+  BR_ADD=$(curl -sS --max-time 10 -X POST -H "Authorization: Bearer $ADMIN_TOK" -H "Content-Type: application/json" \
+    -d '{"action":"add","rule":"*.oneclick.e2e.test"}' \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/block-rules" || true)
+  RULES_AFTER_ADD=$(curl -sS --max-time 10 \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/rules?token=$TOKEN&node_id=2" || true)
+  BR_REM=$(curl -sS --max-time 10 -X POST -H "Authorization: Bearer $ADMIN_TOK" -H "Content-Type: application/json" \
+    -d '{"action":"remove","rule":"domain:oneclick.e2e.test"}' \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/block-rules" || true)
+  if echo "$BR_GET" | grep -q "domain:blocked.e2e.test" \
+     && echo "$BR_ADD" | grep -q "domain:oneclick.e2e.test" \
+     && echo "$RULES_AFTER_ADD" | grep -q "domain:oneclick.e2e.test" \
+     && ! echo "$BR_REM" | grep -q '"compiled":\[[^]]*"domain:oneclick.e2e.test"' \
+     && echo "$NODE2_METRICS" | grep -q "xboard_core_kicked_conns_total" \
+     && echo "$NODE2_METRICS" | grep -q "xboard_core_node_conn_limit_rejects_total" \
+     && echo "$NODE2_METRICS" | grep -q "xboard_core_reality_dest_pqc" \
+     && echo "$NODE2_METRICS" | grep -q "xboard_core_reality_dest_cert_bytes"; then
+    ok "11f 看板一键封禁 API（add → /rules 同步 → remove）与 v0.3.0 PQC/安全 Prometheus 指标全部通过"
+  else
+    bad "11f 一键封禁 API 或 v0.3.0 指标异常：add=$(echo "$BR_ADD" | head -c 160) rem=$(echo "$BR_REM" | head -c 160)"
   fi
 else
   skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"

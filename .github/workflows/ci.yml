@@ -9,9 +9,9 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.27.x"
 
@@ -43,8 +43,10 @@ jobs:
   php-plugin-lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: lint AccessAudit PHP plugin
+      - uses: actions/checkout@v7
+      - name: lint AccessAudit PHP plugin, Dashboard JS & Grafana JSON
         run: |
           find panel-plugin/AccessAudit -name '*.php' -print0 | xargs -0 -n1 php -l
           python3 -m json.tool panel-plugin/AccessAudit/config.json >/dev/null
+          python3 -m json.tool deploy/grafana-dashboard.json >/dev/null
+          node -e 'const fs=require("fs"),vm=require("vm");const h=fs.readFileSync("panel-plugin/AccessAudit/resources/views/dashboard.blade.php","utf8");if(/\sonclick\s*=|\sonchange\s*=|\soninput\s*=/i.test(h))throw new Error("inline handler");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new vm.Script(m[1]);console.log("dashboard JS syntax + XSS hygiene ok")'

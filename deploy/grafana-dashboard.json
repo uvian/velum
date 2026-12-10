@@ -1,10 +1,10 @@
 {
   "title": "xboard-core 节点监控总览",
   "uid": "xboard-core-overview",
-  "tags": ["xboard-core", "xray", "reality"],
+  "tags": ["xboard-core", "xray", "reality", "pqc"],
   "timezone": "browser",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
   "templating": {
     "list": [
@@ -61,7 +61,7 @@
     {
       "id": 4,
       "type": "stat",
-      "title": "REALITY dest 健康状态",
+      "title": "REALITY dest 健康",
       "gridPos": { "x": 12, "y": 0, "w": 4, "h": 4 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [{ "expr": "min(xboard_core_reality_dest_ok{instance=~\"$instance\"})", "refId": "A" }],
@@ -75,8 +75,36 @@
     {
       "id": 5,
       "type": "stat",
-      "title": "REALITY dest 握手 RTT",
+      "title": "REALITY 后量子协商 (MLKEM768)",
       "gridPos": { "x": 16, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "min(xboard_core_reality_dest_pqc{instance=~\"$instance\"})", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [{ "type": "value", "options": { "0": { "text": "仅经典", "color": "orange" }, "1": { "text": "PQC 就绪", "color": "green" } } }],
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }, { "color": "green", "value": 1 }] }
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "REALITY 伪装证书体量 (B)",
+      "gridPos": { "x": 20, "y": 0, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "min(xboard_core_reality_dest_cert_bytes{instance=~\"$instance\"})", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "orange", "value": null }, { "color": "green", "value": 3500 }] }
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "stat",
+      "title": "REALITY dest 握手 RTT",
+      "gridPos": { "x": 0, "y": 4, "w": 6, "h": 4 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [{ "expr": "max(xboard_core_reality_dest_rtt_ms{instance=~\"$instance\"})", "refId": "A" }],
       "fieldConfig": {
@@ -87,29 +115,54 @@
       }
     },
     {
-      "id": 6,
+      "id": 12,
       "type": "stat",
       "title": "生效主动拦截规则",
-      "gridPos": { "x": 20, "y": 0, "w": 4, "h": 4 },
+      "gridPos": { "x": 6, "y": 4, "w": 6, "h": 4 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [{ "expr": "max(xboard_core_audit_block_rules{instance=~\"$instance\"})", "refId": "A" }]
     },
     {
+      "id": 13,
+      "type": "stat",
+      "title": "托管证书剩余天数",
+      "gridPos": { "x": 12, "y": 4, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "min((xboard_core_cert_expiry_timestamp{instance=~\"$instance\"} - time()) / 86400) > 0", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "d",
+          "noValue": "未启用 ACME",
+          "thresholds": { "mode": "absolute", "steps": [{ "color": "red", "value": null }, { "color": "orange", "value": 14 }, { "color": "green", "value": 30 }] }
+        }
+      }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "累计即时踢断连接 (封禁/换密)",
+      "gridPos": { "x": 18, "y": 4, "w": 6, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
+      "targets": [{ "expr": "sum(xboard_core_kicked_conns_total{instance=~\"$instance\"})", "refId": "A" }]
+    },
+    {
       "id": 7,
       "type": "timeseries",
-      "title": "活跃连接与设备闸门拒绝趋势",
-      "gridPos": { "x": 0, "y": 4, "w": 12, "h": 8 },
+      "title": "活跃连接与闸门/并发限流拒绝趋势",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         { "expr": "xboard_core_active_conns{instance=~\"$instance\"}", "legendFormat": "{{instance}} active_conns", "refId": "A" },
-        { "expr": "increase(xboard_core_gate_rejects_total{instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}} rejects/5m", "refId": "B" }
+        { "expr": "increase(xboard_core_gate_rejects_total{instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}} gate_rejects/5m", "refId": "B" },
+        { "expr": "increase(xboard_core_conn_limit_rejects_total{instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}} user_conn_cap/5m", "refId": "C" },
+        { "expr": "increase(xboard_core_node_conn_limit_rejects_total{instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}} node_conn_cap/5m", "refId": "D" }
       ]
     },
     {
       "id": 8,
       "type": "timeseries",
       "title": "访问审计上报速率与背压丢弃",
-      "gridPos": { "x": 12, "y": 4, "w": 12, "h": 8 },
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         { "expr": "increase(xboard_core_audit_sent_total{instance=~\"$instance\"}[5m])", "legendFormat": "{{instance}} sent/5m", "refId": "A" },
@@ -119,19 +172,20 @@
     {
       "id": 9,
       "type": "timeseries",
-      "title": "内核重启与配置重载错误",
-      "gridPos": { "x": 0, "y": 12, "w": 12, "h": 7 },
+      "title": "内核重启、配置错误与存量踢断趋势",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 7 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         { "expr": "increase(xboard_core_kernel_restarts_total{instance=~\"$instance\"}[15m])", "legendFormat": "{{instance}} kernel_restarts/15m", "refId": "A" },
-        { "expr": "increase(xboard_core_config_reload_errors_total{instance=~\"$instance\"}[15m])", "legendFormat": "{{instance}} reload_errors/15m", "refId": "B" }
+        { "expr": "increase(xboard_core_config_reload_errors_total{instance=~\"$instance\"}[15m])", "legendFormat": "{{instance}} reload_errors/15m", "refId": "B" },
+        { "expr": "increase(xboard_core_kicked_conns_total{instance=~\"$instance\"}[15m])", "legendFormat": "{{instance}} kicked_conns/15m", "refId": "C" }
       ]
     },
     {
       "id": 10,
       "type": "timeseries",
       "title": "REALITY dest 握手 RTT 趋势 (ms)",
-      "gridPos": { "x": 12, "y": 12, "w": 12, "h": 7 },
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 7 },
       "datasource": { "type": "prometheus", "uid": "${DS_PROMETHEUS}" },
       "targets": [
         { "expr": "xboard_core_reality_dest_rtt_ms{instance=~\"$instance\"}", "legendFormat": "{{instance}} rtt_ms", "refId": "A" }

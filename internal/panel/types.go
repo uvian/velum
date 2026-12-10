@@ -139,6 +139,34 @@ func (r RealitySettings) EffectiveShortIDs() []string {
 	return dedup(append([]string{r.ShortID}, r.ShortIDs...))
 }
 
+// FlexECH 兼容 Xboard 面板 tls_settings.ech 的两种形态：
+//   - 布尔值：{"ech": true}
+//   - 官方对象：{"ech": {"enabled": true, "key": "-----BEGIN ECH KEYS-----...", "key_path": "/path/to/ech.pem"}}
+type FlexECH struct {
+	Enabled bool   `json:"enabled"`
+	Key     string `json:"key"`
+	KeyPath string `json:"key_path"`
+}
+
+func (f *FlexECH) UnmarshalJSON(b []byte) error {
+	raw := strings.TrimSpace(string(b))
+	if raw == "" || raw == "null" {
+		*f = FlexECH{}
+		return nil
+	}
+	if raw == "true" || raw == "false" {
+		f.Enabled = raw == "true"
+		return nil
+	}
+	type alias FlexECH
+	var obj alias
+	if err := json.Unmarshal(b, &obj); err != nil {
+		return err
+	}
+	*f = FlexECH(obj)
+	return nil
+}
+
 // TLSCfg 是 tls==1 时的 tls_settings（hysteria/tuic/anytls 用内层 tls 对象）。
 type TLSSettings struct {
 	ServerName       string            `json:"server_name"`
@@ -149,9 +177,36 @@ type TLSSettings struct {
 	Provider         string            `json:"provider"`
 	DNSEnv           map[string]string `json:"dns_env"`
 	RejectUnknownSNI bool              `json:"reject_unknown_sni"`
-	// ECH：面板 TLS_SETTINGS_CONFIGURATION 里有 ech 开关，启用后走这里。
-	ECH           bool `json:"ech"`
-	AllowInsecure bool `json:"allow_insecure"`
+	// ECH：兼容布尔开关、Xboard 官方对象 {"enabled":true,"key":"...","key_path":"..."} 以及独立 ech_server_keys 字段。
+	ECH                FlexECH `json:"ech"`
+	ECHServerKeys      string  `json:"ech_server_keys"`
+	ECHServerKeysCamel string  `json:"echServerKeys"`
+	AllowInsecure      bool    `json:"allow_insecure"`
+}
+
+// EffectiveECHServerKeys 返回面板下发的服务端 ECH 私钥配置（兼容 ech_server_keys / echServerKeys / ech.{key,key_path}）。
+func (t *TLSSettings) EffectiveECHServerKeys() string {
+	if t == nil {
+		return ""
+	}
+	if s := strings.TrimSpace(t.ECHServerKeys); s != "" {
+		return s
+	}
+	if s := strings.TrimSpace(t.ECHServerKeysCamel); s != "" {
+		return s
+	}
+	if t.ECH.Enabled {
+		if s := strings.TrimSpace(t.ECH.Key); s != "" {
+			return s
+		}
+		if p := strings.TrimSpace(t.ECH.KeyPath); p != "" {
+			if strings.HasPrefix(p, "@") {
+				return p
+			}
+			return "@" + p
+		}
+	}
+	return ""
 }
 
 // CertConfig 来自 ServerService.php:384-392 追加的 cert_config，

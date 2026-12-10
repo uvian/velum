@@ -139,7 +139,12 @@ class AdminAuditController extends Controller
             }
 
             $cfg = AuditConfig::all();
-            $activeBlockRules = count(AuditBlockRules::compile($cfg));
+            $compiledBlockRules = AuditBlockRules::compile($cfg);
+            $activeBlockRules = count($compiledBlockRules);
+
+            $violThresh = max(0, (int) ($cfg['anomaly_threshold_violations'] ?? 5));
+            $hitsThresh = max(0, (int) ($cfg['anomaly_threshold_hits'] ?? 500));
+            $anomalyAlerts = $this->computeAnomalyAlerts($since, $now, $violThresh, $hitsThresh);
 
             return [
                 'hours' => $hours,
@@ -149,6 +154,7 @@ class AdminAuditController extends Controller
                 'timeline' => $timeline,
                 'top_flagged_users' => $topFlaggedUsers,
                 'top_hosts' => $topHosts,
+                'anomaly_alerts' => $anomalyAlerts,
             ];
         };
 
@@ -160,6 +166,252 @@ class AdminAuditController extends Controller
         }
 
         return response()->json(['data' => $data]);
+    }
+
+    /**
+     * 读取当前节点主动拦截规则（可编辑的 block_rules、来自 violation_rules 的继承规则与最终编译结果）。
+     */
+    public function blockRules(): JsonResponse
+    {
+        return response()->json(['data' => self::buildBlockRulesPayload(AuditConfig::all())]);
+    }
+
+    /**
+     * 在审计看板内一键新增或移除节点主动拦截规则（写入插件 block_rules 配置，xboard-core 按周期增量同步生效）。
+     */
+    public function updateBlockRules(Request $request): JsonResponse
+    {
+        $action = strtolower(trim((string) $request->input('action', '')));
+        $rawRule = trim((string) $request->input('rule', ''));
+        if (!in_array($action, ['add', 'remove'], true)) {
+            return response()->json(['message' => '无效的 action，仅支持 add 或 remove'], 422);
+        }
+        $norm = AuditBlockRules::normalizeRule($rawRule);
+        if ($norm === null) {
+            return response()->json(['message' => '规则格式不合法（支持域名、*.后缀、full:精确、keyword:关键词、regexp:正则、IP/CIDR）'], 422);
+        }
+
+        $cfg = AuditConfig::all();
+        $rawText = (string) ($cfg['block_rules'] ?? '');
+        $lines = preg_split('/\r\n|\r|\n/', $rawText) ?: [];
+
+        $changed = false;
+        $inheritedOnly = false;
+        $newLines = [];
+
+        if ($action === 'add') {
+            $exists = false;
+            foreach ($lines as $line) {
+                $trimmed = trim($line);
+                if ($trimmed === '') {
+                    continue;
+                }
+                $newLines[] = $line;
+                if (!str_starts_with($trimmed, '#')) {
+                    $clean = stripos($trimmed, 'block:') === 0 ? trim(substr($trimmed, 6)) : $trimmed;
+                    if (AuditBlockRules::normalizeRule($clean) === $norm) {
+                        $exists = true;
+                    }
+                }
+            }
+            if (!$exists) {
+                $newLines[] = $norm;
+                $changed = true;
+            }
+        } else {
+            foreach ($lines as $line) {
+                $trimmed = trim($line);
+                if ($trimmed === '') {
+                    continue;
+                }
+                if (!str_starts_with($trimmed, '#')) {
+                    $clean = stripos($trimmed, 'block:') === 0 ? trim(substr($trimmed, 6)) : $trimmed;
+                    if ($clean === $rawRule || AuditBlockRules::normalizeRule($clean) === $norm) {
+                        $changed = true;
+                        continue;
+                    }
+                }
+                $newLines[] = $line;
+            }
+            if (!$changed) {
+                $payloadBefore = self::buildBlockRulesPayload($cfg);
+                foreach ($payloadBefore['inherited'] as $inh) {
+                    if ($inh['normalized'] === $norm) {
+                        $inheritedOnly = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if ($changed) {
+            try {
+                AuditConfig::update(['block_rules' => implode("\n", $newLines)]);
+            } catch (\Throwable $e) {
+                return response()->json(['message' => '保存插件配置失败：' . $e->getMessage()], 500);
+            }
+            self::forgetStatsCache();
+        }
+
+        $afterCfg = AuditConfig::all();
+        $payload = self::buildBlockRulesPayload($afterCfg);
+        $payload['changed'] = $changed;
+        $payload['rule'] = $norm;
+        $payload['inherited_only'] = $inheritedOnly;
+        $payload['message'] = match (true) {
+            $action === 'add' && $changed => "已加入主动拦截规则：{$norm}",
+            $action === 'add' && !$changed => "规则已存在：{$norm}",
+            $action === 'remove' && $changed => "已移除主动拦截规则：{$norm}",
+            $inheritedOnly => "规则 {$norm} 来自违规规则（violation_rules 的 block: 前缀），请在插件配置中修改",
+            default => "未找到对应规则：{$norm}",
+        };
+
+        return response()->json(['data' => $payload]);
+    }
+
+    /**
+     * @return array<int, array<string, mixed>>
+     */
+    private function computeAnomalyAlerts(int $since, int $now, int $violThresh, int $hitsThresh): array
+    {
+        if ($violThresh <= 0 && $hitsThresh <= 0) {
+            return [];
+        }
+
+        $byUser = [];
+
+        if ($violThresh > 0) {
+            $violRows = DB::table('v2_access_audit_logs as l')
+                ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
+                ->where('l.created_at', '>=', $since)
+                ->where('l.is_flagged', 1)
+                ->groupBy('l.user_id', 'u.email')
+                ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, COALESCE(SUM(l.hit_count), 0) as flagged_hits')
+                ->havingRaw('COUNT(*) >= ?', [$violThresh])
+                ->orderByDesc('flagged_records')
+                ->limit(15)
+                ->get();
+
+            foreach ($violRows as $r) {
+                $uid = (int) $r->user_id;
+                $byUser[$uid] = [
+                    'user_id' => $uid,
+                    'user_email' => $r->user_email,
+                    'severity' => 'high',
+                    'flagged_records' => (int) $r->flagged_records,
+                    'flagged_hits' => (int) $r->flagged_hits,
+                    'burst_hits_1h' => 0,
+                    'distinct_hosts_1h' => 0,
+                    'reasons' => ["周期内命中违规 {$r->flagged_records} 条（≥{$violThresh}）"],
+                ];
+            }
+        }
+
+        if ($hitsThresh > 0) {
+            $burstSince = $now - 3600;
+            $burstRows = DB::table('v2_access_audit_logs as l')
+                ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
+                ->where('l.created_at', '>=', $burstSince)
+                ->groupBy('l.user_id', 'u.email')
+                ->selectRaw('l.user_id, u.email as user_email, COALESCE(SUM(l.hit_count), 0) as burst_hits, COUNT(DISTINCT l.target_host) as distinct_hosts')
+                ->havingRaw('COALESCE(SUM(l.hit_count), 0) >= ?', [$hitsThresh])
+                ->orderByDesc('burst_hits')
+                ->limit(15)
+                ->get();
+
+            foreach ($burstRows as $r) {
+                $uid = (int) $r->user_id;
+                $hits = (int) $r->burst_hits;
+                $hosts = (int) $r->distinct_hosts;
+                $reason = "近 1 小时高频访问 {$hits} 次（{$hosts} 个域名，≥{$hitsThresh}）";
+                if (isset($byUser[$uid])) {
+                    $byUser[$uid]['burst_hits_1h'] = $hits;
+                    $byUser[$uid]['distinct_hosts_1h'] = $hosts;
+                    $byUser[$uid]['reasons'][] = $reason;
+                } else {
+                    $byUser[$uid] = [
+                        'user_id' => $uid,
+                        'user_email' => $r->user_email,
+                        'severity' => $hits >= $hitsThresh * 3 ? 'high' : 'medium',
+                        'flagged_records' => 0,
+                        'flagged_hits' => 0,
+                        'burst_hits_1h' => $hits,
+                        'distinct_hosts_1h' => $hosts,
+                        'reasons' => [$reason],
+                    ];
+                }
+            }
+        }
+
+        $list = array_values($byUser);
+        usort($list, static function (array $a, array $b): int {
+            $sevA = $a['severity'] === 'high' ? 2 : 1;
+            $sevB = $b['severity'] === 'high' ? 2 : 1;
+            if ($sevA !== $sevB) {
+                return $sevB <=> $sevA;
+            }
+            if ($a['flagged_records'] !== $b['flagged_records']) {
+                return $b['flagged_records'] <=> $a['flagged_records'];
+            }
+            return $b['burst_hits_1h'] <=> $a['burst_hits_1h'];
+        });
+
+        return array_slice($list, 0, 10);
+    }
+
+    /**
+     * @param array<string, mixed> $cfg
+     * @return array<string, mixed>
+     */
+    private static function buildBlockRulesPayload(array $cfg): array
+    {
+        $editable = [];
+        $seenEditable = [];
+        foreach (preg_split('/\r\n|\r|\n/', (string) ($cfg['block_rules'] ?? '')) ?: [] as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+            $clean = stripos($trimmed, 'block:') === 0 ? trim(substr($trimmed, 6)) : $trimmed;
+            $norm = AuditBlockRules::normalizeRule($clean);
+            if ($norm !== null && !isset($seenEditable[$norm])) {
+                $seenEditable[$norm] = true;
+                $editable[] = ['raw' => $clean, 'normalized' => $norm];
+            }
+        }
+
+        $inherited = [];
+        $seenInherited = [];
+        foreach (preg_split('/\r\n|\r|\n/', (string) ($cfg['violation_rules'] ?? '')) ?: [] as $line) {
+            $trimmed = trim($line);
+            if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+                continue;
+            }
+            if (stripos($trimmed, 'block:') === 0) {
+                $clean = trim(substr($trimmed, 6));
+                $norm = AuditBlockRules::normalizeRule($clean);
+                if ($norm !== null && !isset($seenInherited[$norm])) {
+                    $seenInherited[$norm] = true;
+                    $inherited[] = ['raw' => $clean, 'normalized' => $norm];
+                }
+            }
+        }
+
+        $compiled = AuditBlockRules::compile($cfg);
+
+        return [
+            'editable' => $editable,
+            'inherited' => $inherited,
+            'compiled' => $compiled,
+            'count' => count($compiled),
+        ];
+    }
+
+    private static function forgetStatsCache(): void
+    {
+        foreach ([6, 24, 168] as $h) {
+            Cache::forget("access_audit:stats:v2:{$h}");
+        }
     }
 
     /**

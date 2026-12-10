@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -31,8 +33,8 @@ import (
 	"github.com/xtls/xray-core/app/usergate"
 )
 
-// version 默认值，正式发版通过 -ldflags "-X main.version=v0.2.2" 注入真实版本号。
-var version = "0.2.2"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.3.0" 注入真实版本号。
+var version = "0.3.0"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -83,6 +85,7 @@ func run() error {
 		IdleGrace:       time.Duration(cfg.Gate.IdleGraceSec) * time.Second,
 		IdleEvict:       time.Duration(cfg.Gate.IdleEvictSec) * time.Second,
 		MaxConnsPerUser: cfg.Gate.MaxConnsPerUser,
+		MaxConnsPerNode: cfg.Gate.MaxConnsPerNode,
 	})
 	defer g.Close()
 	mx := metrics.New()
@@ -92,8 +95,16 @@ func run() error {
 		if errors.Is(err, gate.ErrConnLimit) {
 			mx.ConnLimitRejects.Add(1)
 		}
+		if errors.Is(err, gate.ErrNodeConnLimit) {
+			mx.NodeConnLimitRejects.Add(1)
+		}
 	})
 	g.OnRateChange(xray.UpdateUserRate)
+	xray.SetOnKick(func(n int) { mx.KickedConns.Add(int64(n)) })
+	defer xray.SetOnKick(nil)
+
+	var apiToken atomic.Value
+	apiToken.Store(strings.TrimSpace(cfg.API.Token))
 
 	cm := certmgr.New(certmgr.Options{
 		Dir:          cfg.Cert.Dir,
@@ -133,7 +144,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// 支持 SIGHUP 热重载日志级别、出站策略、单用户并发连接上限与 REALITY 过渡兼容开关（不中断现有连接）。
+	// 支持 SIGHUP 热重载日志级别、出站策略、单用户/节点并发连接上限、API Bearer Token、ECH 密钥与 REALITY 过渡兼容开关（不中断现有连接）。
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
@@ -150,10 +161,15 @@ func run() error {
 				}
 				applyRuntimeKnobs(next)
 				g.SetMaxConnsPerUser(next.Gate.MaxConnsPerUser)
+				g.SetMaxConnsPerNode(next.Gate.MaxConnsPerNode)
+				apiToken.Store(strings.TrimSpace(next.API.Token))
 				slog.Info("SIGHUP runtime config reloaded",
 					"log_level", next.Log.Level,
 					"outbound_strategy", next.Kernel.OutboundStrategy,
 					"max_conns_per_user", next.Gate.MaxConnsPerUser,
+					"max_conns_per_node", next.Gate.MaxConnsPerNode,
+					"api_token_set", strings.TrimSpace(next.API.Token) != "",
+					"ech_keys_set", strings.TrimSpace(next.Cert.ECHServerKeys) != "",
 					"reality_allow_legacy_x25519", next.Kernel.RealityAllowLegacyX25519)
 			}
 		}
@@ -179,7 +195,7 @@ func run() error {
 
 	srv := &http.Server{
 		Addr:              cfg.API.Listen,
-		Handler:           localMux(mx, aud, cfg.API.Metrics),
+		Handler:           localMux(mx, aud, cfg.API.Metrics, &apiToken),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -208,11 +224,13 @@ func applyRuntimeKnobs(cfg *config.Conf) {
 	xray.SetStrictClientVer(cfg.Kernel.StrictClientVer)
 	xray.SetRealityAllowLegacyX25519(cfg.Kernel.RealityAllowLegacyX25519)
 	xray.SetSniffing(cfg.Kernel.Sniffing || cfg.Audit.Enabled)
+	xray.SetDefaultECHServerKeys(cfg.Cert.ECHServerKeys)
 	slog.Info("xray runtime knobs applied",
 		"version", version,
 		"allow_legacy_x25519", cfg.Kernel.RealityAllowLegacyX25519,
 		"outbound_strategy", cfg.Kernel.OutboundStrategy,
-		"sniffing", cfg.Kernel.Sniffing || cfg.Audit.Enabled)
+		"sniffing", cfg.Kernel.Sniffing || cfg.Audit.Enabled,
+		"ech_keys_set", strings.TrimSpace(cfg.Cert.ECHServerKeys) != "")
 }
 
 // supervisor 管一批 runner 的生命周期。单节点模式只有 key=0 一条；
@@ -627,14 +645,29 @@ func (r *runner) probeReality(ctx context.Context, node *panel.NodeConfig) {
 		return
 	}
 	r.metrics.RealityDestRTTMs.Store(res.RTT.Milliseconds())
+	r.metrics.RealityDestCertBytes.Store(int64(res.CertChainBytes))
+	if res.PQCSupported {
+		r.metrics.RealityDestPQC.Store(1)
+	} else {
+		r.metrics.RealityDestPQC.Store(0)
+	}
 	if res.OK {
 		r.metrics.RealityDestOK.Store(1)
-		if res.RTT > 500*time.Millisecond || res.ALPN != "h2" {
-			slog.Warn("REALITY dest health degraded", "tag", node.Tag, "dest", res.Dest,
-				"sni", res.ServerName, "rtt_ms", res.RTT.Milliseconds(), "alpn", res.ALPN, "detail", res.Detail)
+		if res.HasMLDSA65 && !res.MLDSA65Safe {
+			slog.Warn("REALITY dest cert chain too small for ML-DSA-65 PQC camouflage",
+				"tag", node.Tag, "dest", res.Dest, "sni", res.ServerName,
+				"cert_bytes", res.CertChainBytes, "min_recommended_bytes", xray.MinMLDSA65CertChainBytes,
+				"curve", res.Curve, "alpn", res.ALPN)
+		} else if res.RTT > 500*time.Millisecond || res.ALPN != "h2" || !res.PQCSupported {
+			slog.Warn("REALITY dest health degraded or lacks PQC X25519MLKEM768",
+				"tag", node.Tag, "dest", res.Dest, "sni", res.ServerName,
+				"rtt_ms", res.RTT.Milliseconds(), "alpn", res.ALPN,
+				"curve", res.Curve, "pqc", res.PQCSupported, "cert_bytes", res.CertChainBytes,
+				"detail", res.Detail)
 		} else {
 			slog.Info("REALITY dest health probe ok", "tag", node.Tag, "dest", res.Dest,
-				"sni", res.ServerName, "rtt_ms", res.RTT.Milliseconds(), "alpn", res.ALPN)
+				"sni", res.ServerName, "rtt_ms", res.RTT.Milliseconds(), "alpn", res.ALPN,
+				"curve", res.Curve, "pqc", res.PQCSupported, "cert_bytes", res.CertChainBytes)
 		}
 		return
 	}
@@ -993,6 +1026,14 @@ func smoke() error {
 				TLSSettings: json.RawMessage(`{"server_name":"www.microsoft.com","server_port":443,"private_key":"` + dummyKey + `","short_id":"0123abcd"}`),
 			},
 		},
+		{
+			name: "vless/tcp/pq-encryption",
+			node: &panel.NodeConfig{
+				Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 8447, Network: "tcp",
+				TLS: panel.SecurityNone, Tag: "smoke-vless-pq",
+				Decryption: "mlkem768x25519plus.native.600s." + dummyKey + "." + dummyKey + dummyKey,
+			},
+		},
 	}
 
 	xray.SetSniffing(true)
@@ -1010,19 +1051,46 @@ func smoke() error {
 	return nil
 }
 
-func localMux(m *metrics.Registry, aud *audit.Collector, withMetrics bool) *http.ServeMux {
+func localMux(m *metrics.Registry, aud *audit.Collector, withMetrics bool, apiToken *atomic.Value) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
 	if withMetrics {
-		mux.Handle("/metrics", m.Handler())
+		mux.Handle("/metrics", requireBearerToken(apiToken, m.Handler()))
 	}
 	if aud != nil {
-		mux.Handle("/audit/recent", aud.Handler())
+		mux.Handle("/audit/recent", requireBearerToken(apiToken, aud.Handler()))
 	}
 	return mux
+}
+
+func requireBearerToken(tokenRef *atomic.Value, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var want string
+		if tokenRef != nil {
+			if v, ok := tokenRef.Load().(string); ok {
+				want = strings.TrimSpace(v)
+			}
+		}
+		if want == "" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		const prefix = "bearer "
+		var got string
+		if len(auth) > len(prefix) && strings.EqualFold(auth[:len(prefix)], prefix) {
+			got = strings.TrimSpace(auth[len(prefix):])
+		}
+		if len(got) == 0 || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="xboard-core"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func toGateUsers(users []panel.UserInfo) []gate.User {

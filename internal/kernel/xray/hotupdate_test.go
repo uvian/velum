@@ -3,9 +3,18 @@ package xray
 import (
 	"context"
 	"net"
+	"sync/atomic"
 	"testing"
 
+	"github.com/xboard-ng/xboard-core/internal/gate"
 	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/xtls/xray-core/app/usergate"
+	"github.com/xtls/xray-core/common/buf"
+	xnet "github.com/xtls/xray-core/common/net"
+	"github.com/xtls/xray-core/common/protocol"
+	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/transport"
+	"github.com/xtls/xray-core/transport/pipe"
 )
 
 func freeTCPPort(t *testing.T) int {
@@ -34,7 +43,9 @@ func TestNodeUpdateUsersHotVLESS(t *testing.T) {
 	u1 := panel.UserInfo{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}
 	u2 := panel.UserInfo{ID: 2, UUID: "22222222-2222-2222-2222-222222222222"}
 
-	n := NewNode(nil)
+	g := gate.New()
+	defer g.Close()
+	n := NewNode(g)
 	ctx := context.Background()
 	if err := n.Start(ctx, nodeCfg, []panel.UserInfo{u1}); err != nil {
 		t.Fatalf("Start: %v", err)
@@ -60,9 +71,33 @@ func TestNodeUpdateUsersHotVLESS(t *testing.T) {
 		t.Fatalf("UpdateUsers rotate u2 uuid: %v", err)
 	}
 
-	// 4) 热删用户 u1
+	// 4) 热删用户 u1 并验证活跃存量连接被立刻踢断 + onKick 回调计数
+	var kicked atomic.Int64
+	SetOnKick(func(cnt int) { kicked.Add(int64(cnt)) })
+	t.Cleanup(func() { SetOnKick(nil) })
+
+	rUp, wUp := pipe.New()
+	rDown, wDown := pipe.New()
+	defer wUp.Close()
+	defer rDown.Interrupt()
+	lnk := &transport.Link{Reader: rUp, Writer: wDown}
+	sessCtx := session.ContextWithInbound(ctx, &session.Inbound{
+		Tag:    "node-hot-test",
+		Source: xnet.TCPDestination(xnet.ParseAddress("10.0.0.1"), 12345),
+		User:   &protocol.MemoryUser{Email: Email(u1)},
+	})
+	usergate.Limit(sessCtx, lnk)
+
 	if err := n.UpdateUsers(ctx, nil, []panel.UserInfo{u1}, nil); err != nil {
 		t.Fatalf("UpdateUsers remove u1: %v", err)
+	}
+	if kicked.Load() != 1 {
+		t.Fatalf("expected onKick=1 when deleting user with 1 active link, got %d", kicked.Load())
+	}
+	b := buf.New()
+	_, _ = b.Write([]byte("ping"))
+	if err := lnk.Writer.WriteMultiBuffer(buf.MultiBuffer{b}); err == nil {
+		t.Fatal("expected kicked user's active writer to fail immediately")
 	}
 }
 

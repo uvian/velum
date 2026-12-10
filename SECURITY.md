@@ -27,12 +27,14 @@
 | `kernel.allow_private_targets` | `false` | 节点不该是内网跳板。开启后用户可访问 `127.0.0.1`、`10/8`、`169.254.169.254`（云实例凭证接口） | 只在"节点必须回源内网服务"时开，且配合主机防火墙 |
 | `kernel.strict_client_ver` | `false` | 面板下发的 REALITY `minClientVer` 默认照发（这是正当的防降级旋钮），只打 WARN 提示"mihomo 系客户端自报 1.8.2，会被打回 dest" | 只服务 Xray 官方客户端时开 `true`，让错误配置直接起不来 |
 | 私网兜底路由 | 无条件注册 | 见 §3.1：上游按"入站协议名"拦私网，而只有 vless/vmess 会填这个字段 | 不需要改，除非 `allow_private_targets=true` |
-| `API.Listen` | `127.0.0.1:8090` | `/metrics` 与健康检查没有鉴权，绝不能听 `0.0.0.0` | 真要远程抓取就套 SSH 隧道 / 反代加 basic auth |
+| `API.Listen` / `API.Token` | `127.0.0.1:8090` / 空 | 默认仅监听本机；支持配置 `api.token`（`XBOARD_API_TOKEN`，常量时间校验 + `SIGHUP` 热更新）为 `/metrics` 与 `/audit/recent` 开启 Bearer 鉴权（`/healthz` 保持放行） | 跨机 Prometheus 抓取建议同时开启 `api.token` + WireGuard/反代 TLS |
+| `gate.max_conns_per_user` / `max_conns_per_node` | `0`（不限） | 可选单用户与单节点全局活跃并发上限，防止 BT/多线程滥用耗尽宿主机端口与 FD，均支持 `SIGHUP` 热调整 | 重负载生产节点按需配置，如单用户 `256~512`、单节点 `4096~16384` |
+| 用户吊销即时断流 | 无条件开启（v0.3.0+） | 面板删除、封禁、到期或轮换 UUID 时，`usergate.KickUser` 立即中断该用户所有活跃链路，无需等长连接自然超时 | 无需配置；通过 `xboard_core_kicked_conns_total` 观测 |
 | `mptcp` | socket 层显式 `SetMultipathTCP(false)` | CVE-2026-98432（Linux IPv4 UAF，CVSS 9.8）只需监听 socket 收 SYN 即可触发 | 不要开；这是**缓解**，根治靠内核补丁 |
 | `accept_proxy_protocol` | `false` | 打开就等于信任客户端自报源 IP，设备数闸门会被一行 header 绕过 | 只有在可信 LB 后面才开，且 LB 必须剥离客户端自带的 PROXY 头 |
 | `allow_insecure` | 拒绝启动 | 上游 v26 已移除该字段，静默丢弃会让运维误以为还生效 | 改用 `pinned_peer_cert_sha256` / `verify_peer_cert_by_name` |
 | sing-box 节点的设备数/限速 | 拒绝启动 | 闸门挂在 xray dispatcher 上，sing-box 侧没有等价钩子 | 把节点内核改成 xray，或在面板去掉这些限制 |
-| REALITY `dest` | 校验 | 校验失败时服务端把 TLS 连接**原样转给 dest**，指向内网即等于开放内网探测器 | 只能填公网 TLS 站点（有合法证书，否则 uTLS 握手失败） |
+| REALITY `dest` | 校验 + 探活 | 校验失败时服务端把 TLS 连接**原样转给 dest**，指向内网即等于开放内网探测器；v0.3.0 起后台同步校验 TLS 1.3 + `h2` + `X25519MLKEM768` 与证书体量（≥3500B） | 只能填公网 TLS 1.3 站点（支持 `X25519MLKEM768` 与 `h2`） |
 
 ---
 
@@ -150,17 +152,16 @@ E2E 里与本文件直接对应的断言：
 
 ## 6. 已知限制（诚实清单）
 
-1. **token 在 URL 上**：协议层面无法消除，只能靠网络隔离与日志脱敏降低影响（见 §3.3）。
+1. **token 在 URL 上**：Xboard V2 面板协议层面无法消除，节点端已覆盖错误串与 `go-resty` 重试日志双重脱敏（`scrub` + `redactedRestyLogger`），仍建议通过 HTTPS + 内网隔离降低中间链路风险（见 §3.3）。
 2. **`active_conns` 是"链路数"**：一条 TCP 连接一对链路，UDP/UoT 因 dispatcher 复用会略高于实际连接数。
 3. **sing-box 节点无闸门**：这是设计选择（fail-closed 拒绝启动），不是遗漏。
-4. **ECH 只解析不下发**：面板字段会被读入，但内核侧未接上。
-5. **面板补丁未做多节点灰度**：只在 E2E 单实例上验证过。
-6. **`fallbacks` 会绕过闸门**：见 §3.2 的 fail-open 说明。
-7. **DNS 重绑定没有完全封死**：私网兜底走 router 的 `IpIfNonMatch`，判定用的是"规则匹配时解析到的地址"，
+4. **ECH 客户端生态尚在演进**：v0.3.0 已支持非 REALITY TLS 服务端 `ech_server_keys`（inline base64 / PEM / `@file`），客户端侧仍需配合 DoH/HTTPS DNS 记录发布 `ECHConfigList`。
+5. **`fallbacks` 会绕过闸门**：见 §3.2 的 fail-open 说明。
+6. **DNS 重绑定没有完全封死**：私网兜底走 router 的 `IpIfNonMatch`，判定用的是"规则匹配时解析到的地址"，
    freedom 实际拨号时会**再解析一次**。理论上攻击者可以用 TTL=0 的域名，让两次解析拿到不同结果
    （第一次公网、第二次内网）绕过拦截。要彻底封死得让出站固定到已校验的 IP（或在内核侧做
    dialer 级校验），当前实现没做——虽然构造难度高，但知道比不知道好。
-8. **不防面板数据库被脱**：UUID 泄漏后攻击者就是一个"合法用户"，只能靠设备数/限速/流量限额止损。
+7. **不防面板数据库被脱**：UUID 泄漏后攻击者就是一个"合法用户"，只能靠设备数/限速/并发上限/流量限额以及管理员重置 UUID 触发的即时断流（`KickUser`）止损。
 
 ---
 

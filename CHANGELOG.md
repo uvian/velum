@@ -7,8 +7,39 @@
 ## [Unreleased]
 
 后续规划（见 [`docs/STATUS.md` §10.5](docs/STATUS.md)）：
-- 后量子纵深演进：待面板与主流客户端普及后支持 `REALITY mldsa65Seed` / `VLESS Encryption (mlkem768x25519plus)` 一键下发与订阅模板联动、服务端 ECH 下发评估。
-- 上游持续追更与多节点集群级可观测性增强。
+- 持续追踪上游 `XTLS/Xray-core` 与 `cedar2025/Xboard` 演进；
+- 生产集群多核高吞吐 `iperf3` 基准档案与跨节点全局异常聚合策略。
+
+---
+
+## [v0.3.0] - 2026-12-10
+
+### Added — 后量子（PQC）纵深防御
+- **REALITY `dest` 后量子与证书体量探活**：`internal/kernel/xray/reality_probe.go` 新增 TLS 1.3 协商曲线检测（识别 `X25519MLKEM768`）与伪装目标证书链 DER 字节数采集（`>= 3500B` 为开启 `mldsa65Seed` 的推荐安全阈值），暴露 Prometheus 指标 `xboard_core_reality_dest_pqc`、`xboard_core_reality_dest_cert_bytes`，当开启 `mldsa65Seed` 但 `dest` 证书链过小时自动输出明确 `WARN` 告警。
+- **服务端 ECH 支持（非 REALITY TLS 节点）**：兼容官方 Xboard `tls_settings.ech` 对象格式（`{"enabled":true,"key":"...","key_path":"..."}`）、独立 `ech_server_keys` / `echServerKeys` 以及节点本地兜底配置 `cert.ech_server_keys`（环境变量 `XBOARD_CERT_ECH_SERVER_KEYS`，支持标准 Base64、PEM `-----BEGIN ECH KEYS-----` 与 `@/path/to/ech.pem` 文件路径），构建期前置校验 `ECHKeySetList` 合法性。
+- **`AccessAudit v1.2.0` 按客户端 UA 精准注入后量子参数**：在保留 Clash/Mihomo `support-x25519mlkem768: true` 自动注入的同时，新增 `inject_pqc_vless_uri` 与 `pqc_subscription_overrides`（`<节点关键词或 *> | pqv=<mldsa65Verify> | enc=<vlessEncryption>`），仅对现代 PQC 客户端 UA（v2rayN / v2rayNG / Shadowrocket / Hiddify / Happ / NekoBox / Streisand / Karing / Mihomo）注入 `pqv` 与 `encryption`，老客户端原样返回零断连。
+
+### Fixed — 后量子语法兼容
+- **修复 VLESS Post-Quantum `decryption` 校验**：`internal/kernel/xray/builder.go` 由字面量匹配修正为匹配真实上游 `Xray-core v26.x` 语法前缀 `mlkem768x25519plus.<mode>.<sec>s.<keys...>`，并在 `-smoke` 矩阵新增 `vless/tcp/pq-encryption` 冒烟用例。
+
+### Security & Runtime Hardening
+- **用户删除/封禁/到期/换密即时踢断存量连接**：在 `third_party/xray/app/usergate` 新增活跃链路注册表与 `KickUser(tag, email)` / `KickNode(tag)`（同步更新 `0001-usergate.patch`，侵入上游仅 `+20 -1` 行），`xray.Node.UpdateUsers` 删用户与 `Close()` 时立即中断该用户全部存量长连接，消除「面板已封禁/换 UUID 但旧连接长期存活」的安全窗口，并暴露 `xboard_core_kicked_conns_total` 指标。
+- **单节点全局并发连接数上限（`gate.max_conns_per_node`）**：`internal/gate` 新增 O(1) 节点级活跃连接计数与 `MaxConnsPerNode` 上限（环境变量 `XBOARD_GATE_MAX_CONNS_PER_NODE`，支持 `SIGHUP` 不中断热调整），超限返回 `gate.ErrNodeConnLimit` 并记录 `xboard_core_node_conn_limit_rejects_total`。
+- **本地监控与审计预览 API 可选 Bearer Token 鉴权**：新增 `api.token`（`XBOARD_API_TOKEN`，支持 `SIGHUP` 热轮换），使用 `crypto/subtle.ConstantTimeCompare` 保护 `/metrics` 与 `/audit/recent`（`/healthz` 保持放行），便于跨机 Prometheus 安全抓取。
+
+### Added — `AccessAudit v1.2.0` 运营闭环与看板 UI 升级
+- **异常行为预警与看板一键封禁 API**：
+  - `GET /api/v2/plugin/access-audit/admin/stats` 新增 `anomaly_alerts`，自动识别周期内高频违规（`anomaly_threshold_violations`）与近 1 小时高频突发用户（`anomaly_threshold_hits`）。
+  - 新增 `GET/POST /api/v2/plugin/access-audit/admin/block-rules` 接口，安全合并写入插件 `block_rules` 并自动刷新统计缓存，`xboard-core` 通过 ETag/304 增量同步生效。
+- **审计看板 UI/UX 全面优化（`dashboard.blade.php`）**：
+  - 新增顶部异常预警横幅（带一键下钻排查）、KPI 卡片微比例条与点击直达筛选、趋势图交互式图例开关与 `ResizeObserver` 自适应重绘；
+  - 明细表新增快速分流标签（全部 / 仅违规 / 仅拦截 / 放行）、活跃筛选条件芯片、一键复制源 IP/域名、骨架屏加载、吸顶表头、`AbortController` 防并发乱序与全局快捷键（`/`、`r`、`Esc`）；
+  - 热门域名与明细日志均支持一键「封禁」弹窗（可选 `domain:` 整域或 `full:` 精确主机）及「节点主动拦截规则管理」弹窗，保持零外部 CDN、零内联事件处理（防 XSS）与 Firefox 容器凭据回退兼容。
+
+### Operations, CI & Evaluation
+- **GitHub Actions 全面升级至 Node 24 原生版本**：`ci.yml`、`e2e.yml`、`release.yml`、`upstream-watch.yml` 全部升级至 `actions/checkout@v7`、`actions/setup-go@v7`、`actions/upload-artifact@v7` 及 `docker/*` Node 24 原生大版本，消除 Node 20 弃用告警；CI 新增 Dashboard JS 语法/XSS 卫生与 Grafana JSON 校验，E2E 新增断言 `11f`（一键封禁 CRUD + v0.3.0 指标）。
+- **Grafana 监控模板升级**：[`deploy/grafana-dashboard.json`](deploy/grafana-dashboard.json) 补全 PQC 就绪度、伪装证书体量、ACME 证书剩余天数、存量连接踢断与用户/节点并发限流面板。
+- **稳定性/安全性全面评估与原 `Xboard-Node` 量化对比**：新增 [`docs/EVALUATION-VS-XBOARD-NODE.md`](docs/EVALUATION-VS-XBOARD-NODE.md)，从依赖与 CVE（`govulncheck`）、二进制体积、内存与长稳实测、并发安全、PQC 与安全默认及替换适用边界给出完整量化评定。
 
 ---
 

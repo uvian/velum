@@ -127,7 +127,8 @@ func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel
 		existingEmails[Email(u)] = struct{}{}
 	}
 
-	// 1) 先删除（包含被移除用户与换了 UUID 的旧凭据），避免先加后删或重名冲突。
+	// 1) 先删除（包含被移除用户与换了 UUID 的旧凭据），避免先加后删或重名冲突；
+	//    并立即通过 usergate.KickUser 中断该用户的全部存量长连接，消除到期/封禁后的继续跑流窗口。
 	for _, u := range deleted {
 		email := Email(u)
 		if _, present := existingEmails[email]; !present {
@@ -136,6 +137,10 @@ func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel
 		if err := um.RemoveUser(ctx, email); err != nil {
 			return fmt.Errorf("xray: RemoveUser %s: %w", email, err)
 		}
+		if kicked := usergate.KickUser(tag, email); kicked > 0 {
+			notifyKicked(kicked)
+		}
+		usergate.Forget(tag, email)
 		delete(existingEmails, email)
 	}
 
@@ -168,13 +173,19 @@ func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel
 
 func (n *Node) Close() error {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.instance == nil {
+	tag := n.tag
+	inst := n.instance
+	n.instance = nil
+	n.mu.Unlock()
+	if tag != "" {
+		if kicked := usergate.KickNode(tag); kicked > 0 {
+			notifyKicked(kicked)
+		}
+	}
+	if inst == nil {
 		return nil
 	}
-	err := n.instance.Close()
-	n.instance = nil
-	return err
+	return inst.Close()
 }
 
 // Stats 暴露 stats.Manager 供 traffic.Collector 读取 per-user 计数。
@@ -217,6 +228,12 @@ func ActiveConns() int64 { return usergate.ActiveConns() }
 func UpdateUserRate(tag, email string, bytesPerSec int64) {
 	usergate.UpdateRate(tag, email, bytesPerSec)
 }
+
+// KickUser 立即中断某用户在指定节点上的全部活跃连接。
+func KickUser(tag, email string) int { return usergate.KickUser(tag, email) }
+
+// KickNode 立即中断指定节点的全部活跃连接。
+func KickNode(tag string) int { return usergate.KickNode(tag) }
 
 // InstallAuditor 注入访问审计采集器到 vendored xray dispatcher。
 func InstallAuditor(a usergate.Auditor) { usergate.InstallAuditor(a) }

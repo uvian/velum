@@ -109,27 +109,35 @@
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
   .num { font-variant-numeric: tabular-nums; }
   .muted { color: hsl(var(--muted-foreground)); }
+  kbd {
+    display: inline-flex; align-items: center; justify-content: center;
+    min-width: 18px; height: 18px; padding: 0 5px;
+    border-radius: 4px; font-size: 11px; font-family: inherit; font-weight: 500;
+    background: hsl(var(--muted)); color: hsl(var(--muted-foreground));
+    border: 1px solid hsl(var(--border));
+  }
 
-  /* 顶部导航栏（对齐 Xboard Admin 4rem 顶栏） */
+  /* 顶部导航栏 */
   .topbar {
     position: sticky;
     top: 0;
     z-index: 40;
-    height: var(--header-height);
-    background: hsl(var(--background) / 0.88);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
+    min-height: var(--header-height);
+    background: hsl(var(--background) / 0.9);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-bottom: 1px solid hsl(var(--border));
   }
   .topbar-inner {
     max-width: 1440px;
-    height: 100%;
+    min-height: var(--header-height);
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 8px 24px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 14px;
+    flex-wrap: wrap;
   }
   .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
   .brand-icon {
@@ -141,12 +149,12 @@
     flex-shrink: 0;
     box-shadow: var(--shadow-sm);
   }
-  .brand-title { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .brand-title { font-size: 15.5px; font-weight: 600; letter-spacing: -0.01em; margin: 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .brand-sub { font-size: 12px; color: hsl(var(--muted-foreground)); margin-top: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .topbar-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .topbar-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 
   /* 主容器 */
-  .container { max-width: 1440px; margin: 0 auto; padding: 20px 24px 40px; }
+  .container { max-width: 1440px; margin: 0 auto; padding: 20px 24px 48px; }
 
   /* shadcn 卡片 */
   .card {
@@ -157,7 +165,7 @@
     box-shadow: var(--shadow-sm);
   }
   .card-head {
-    padding: 16px 20px 12px;
+    padding: 15px 20px 12px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -169,7 +177,7 @@
   .card-body { padding: 0 20px 18px; }
   .section-gap { margin-bottom: 18px; }
 
-  /* 按钮（shadcn Button variants） */
+  /* 按钮 */
   .btn, a.btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     height: 34px; padding: 0 12px;
@@ -177,15 +185,18 @@
     font-size: 13px; font-weight: 500;
     white-space: nowrap; text-decoration: none; cursor: pointer;
     border: 1px solid transparent;
-    transition: background-color 0.15s, color 0.15s, border-color 0.15s, opacity 0.15s;
+    transition: background-color 0.15s, color 0.15s, border-color 0.15s, opacity 0.15s, transform 0.1s;
   }
+  .btn:active:not(:disabled) { transform: scale(0.98); }
   .btn:focus-visible, input:focus-visible, select:focus-visible {
     outline: 2px solid hsl(var(--ring));
     outline-offset: 1px;
   }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .btn-sm { height: 30px; padding: 0 10px; font-size: 12px; }
+  .btn-xs { height: 24px; padding: 0 8px; font-size: 11px; gap: 4px; }
   .btn-icon { width: 34px; padding: 0; }
+  .btn-icon.btn-sm { width: 30px; }
   .btn-primary {
     background: hsl(var(--primary));
     color: hsl(var(--primary-foreground));
@@ -213,7 +224,7 @@
   }
   .btn-danger:hover:not(:disabled) { opacity: 0.9; }
 
-  /* 分段切换器（时间窗口） */
+  /* 分段切换器 */
   .seg {
     display: inline-flex; align-items: center;
     background: hsl(var(--muted));
@@ -226,6 +237,7 @@
     background: transparent; color: hsl(var(--muted-foreground));
     font-size: 12px; font-weight: 500; cursor: pointer;
     transition: all 0.15s;
+    display: inline-flex; align-items: center; gap: 5px;
   }
   .seg button.active {
     background: hsl(var(--background));
@@ -233,16 +245,18 @@
     box-shadow: var(--shadow-sm);
   }
 
-  /* 状态小点 & 徽章 */
+  /* 徽章 */
   .pill {
     display: inline-flex; align-items: center; gap: 5px;
     padding: 2px 8px;
     border-radius: 9999px;
     font-size: 11px; font-weight: 500;
-    line-height: 1.4;
+    line-height: 1.45;
     border: 1px solid transparent;
     white-space: nowrap;
   }
+  .pill-btn { cursor: pointer; transition: filter 0.12s, transform 0.1s; }
+  .pill-btn:hover { filter: brightness(0.95); }
   .pill-muted { background: hsl(var(--secondary)); color: hsl(var(--secondary-foreground)); border-color: hsl(var(--border)); }
   .pill-ok { background: hsl(var(--emerald-bg)); color: hsl(var(--emerald)); border-color: hsl(var(--emerald) / 0.22); }
   .pill-warn { background: hsl(var(--amber-bg)); color: hsl(var(--amber)); border-color: hsl(var(--amber) / 0.28); }
@@ -251,6 +265,25 @@
   .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
   .dot-live { background: hsl(var(--emerald)); box-shadow: 0 0 0 3px hsl(var(--emerald) / 0.22); }
   .dot-off { background: hsl(var(--muted-foreground) / 0.5); }
+  .dot-pulse { background: hsl(var(--rose)); box-shadow: 0 0 0 3px hsl(var(--rose) / 0.25); animation: pulseDot 1.8s infinite; }
+  @keyframes pulseDot { 0%, 100% { box-shadow: 0 0 0 2px hsl(var(--rose) / 0.25); } 50% { box-shadow: 0 0 0 6px hsl(var(--rose) / 0.08); } }
+
+  /* 异常告警横幅 */
+  .anomaly-card {
+    border-color: hsl(var(--rose) / 0.4);
+    background: linear-gradient(135deg, hsl(var(--rose-bg) / 0.72), hsl(var(--card)) 55%);
+    margin-bottom: 18px;
+    overflow: hidden;
+  }
+  .anomaly-list { display: flex; flex-direction: column; gap: 8px; }
+  .anomaly-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 9px 12px;
+    border-radius: var(--radius);
+    background: hsl(var(--background) / 0.85);
+    border: 1px solid hsl(var(--border));
+  }
+  .anomaly-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
 
   /* KPI 5 列卡片 */
   .kpi-grid {
@@ -263,29 +296,48 @@
   @media (max-width: 720px)  { .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   @media (max-width: 460px)  { .kpi-grid { grid-template-columns: 1fr; } }
 
-  .kpi-card { padding: 16px 18px; position: relative; transition: border-color 0.15s, box-shadow 0.15s; }
+  .kpi-card {
+    padding: 16px 18px;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.15s, box-shadow 0.15s, transform 0.15s;
+  }
   .kpi-card:hover { box-shadow: var(--shadow); }
+  .kpi-card.is-clickable { cursor: pointer; }
+  .kpi-card.is-clickable:hover { border-color: hsl(var(--muted-foreground) / 0.45); transform: translateY(-1px); }
   .kpi-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
   .kpi-label { font-size: 12px; font-weight: 500; color: hsl(var(--muted-foreground)); }
   .kpi-ico { color: hsl(var(--muted-foreground)); display: inline-flex; }
   .kpi-val { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
   .kpi-sub { font-size: 11px; color: hsl(var(--muted-foreground)); margin-top: 6px; }
-  .kpi-card.is-danger .kpi-val { color: hsl(var(--rose)); }
-  .kpi-card.is-danger .kpi-ico { color: hsl(var(--rose)); }
-  .kpi-card.is-warn .kpi-val { color: hsl(var(--amber)); }
-  .kpi-card.is-warn .kpi-ico { color: hsl(var(--amber)); }
+  .kpi-meter { height: 3px; width: 100%; border-radius: 999px; background: hsl(var(--muted)); margin-top: 10px; overflow: hidden; }
+  .kpi-meter-fill { height: 100%; width: 0; border-radius: 999px; transition: width 0.35s ease; }
+  .kpi-card.is-danger { border-top: 2px solid hsl(var(--rose)); }
+  .kpi-card.is-danger .kpi-val, .kpi-card.is-danger .kpi-ico { color: hsl(var(--rose)); }
+  .kpi-card.is-warn { border-top: 2px solid hsl(var(--amber)); }
+  .kpi-card.is-warn .kpi-val, .kpi-card.is-warn .kpi-ico { color: hsl(var(--amber)); }
 
   /* 趋势图区域 */
-  .chart-wrap { position: relative; width: 100%; height: 220px; user-select: none; }
+  .chart-wrap { position: relative; width: 100%; height: 224px; user-select: none; }
   .chart-svg { width: 100%; height: 100%; display: block; overflow: visible; }
-  .chart-legend { display: flex; align-items: center; gap: 14px; font-size: 12px; color: hsl(var(--muted-foreground)); flex-wrap: wrap; }
-  .legend-item { display: inline-flex; align-items: center; gap: 6px; }
-  .legend-swatch { width: 10px; height: 10px; border-radius: 3px; }
+  .chart-legend { display: flex; align-items: center; gap: 8px; font-size: 12px; flex-wrap: wrap; }
+  .legend-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    padding: 3px 9px; border-radius: 9999px;
+    border: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-size: 12px; cursor: pointer;
+    transition: opacity 0.15s, background-color 0.15s;
+  }
+  .legend-btn:hover { background: hsl(var(--accent)); }
+  .legend-btn.is-off { opacity: 0.4; text-decoration: line-through; }
+  .legend-swatch { width: 9px; height: 9px; border-radius: 3px; }
   .chart-tooltip {
     position: absolute;
     pointer-events: none;
     z-index: 20;
-    min-width: 175px;
+    min-width: 180px;
     padding: 10px 12px;
     border-radius: var(--radius);
     background: hsl(var(--popover));
@@ -306,7 +358,7 @@
   .rank-item {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
-    gap: 6px 12px;
+    gap: 6px 10px;
     padding: 9px 12px;
     border-radius: var(--radius);
     border: 1px solid hsl(var(--border));
@@ -315,7 +367,13 @@
   }
   .rank-item:hover { background: hsl(var(--accent) / 0.55); }
   .rank-item.is-flagged { border-color: hsl(var(--rose) / 0.35); background: hsl(var(--rose-bg) / 0.45); }
-  .rank-main { min-width: 0; display: flex; align-items: center; gap: 8px; }
+  .rank-main { min-width: 0; display: flex; align-items: center; gap: 7px; }
+  .rank-idx {
+    min-width: 20px; height: 20px; padding: 0 5px;
+    border-radius: 5px; font-size: 11px; font-weight: 600;
+    background: hsl(var(--muted)); color: hsl(var(--muted-foreground));
+    display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  }
   .rank-bar-track { grid-column: 1 / -1; height: 4px; border-radius: 999px; background: hsl(var(--muted)); overflow: hidden; }
   .rank-bar-fill { height: 100%; border-radius: 999px; background: hsl(var(--chart-total)); transition: width 0.25s ease; }
   .rank-item.is-flagged .rank-bar-fill { background: hsl(var(--rose)); }
@@ -323,7 +381,7 @@
   .rank-meta { display: flex; align-items: center; gap: 8px; font-size: 12px; color: hsl(var(--muted-foreground)); white-space: nowrap; }
   .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-  /* 筛选区 */
+  /* 筛选区 & 快捷视图标签 & 活跃条件芯片 */
   .filter-bar {
     display: flex; flex-direction: column; gap: 10px;
     padding: 14px 20px;
@@ -332,6 +390,22 @@
     background: hsl(var(--muted) / 0.3);
   }
   .filter-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .chips-row { display: none; flex-wrap: wrap; gap: 6px; align-items: center; padding-top: 2px; }
+  .chips-row.has-chips { display: flex; }
+  .filter-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 9999px;
+    font-size: 11.5px; font-weight: 500;
+    background: hsl(var(--background));
+    border: 1px solid hsl(var(--border));
+    color: hsl(var(--foreground));
+  }
+  .filter-chip button {
+    border: none; background: transparent; color: hsl(var(--muted-foreground));
+    cursor: pointer; padding: 0 2px; font-size: 13px; line-height: 1;
+  }
+  .filter-chip button:hover { color: hsl(var(--rose)); }
+
   input[type="text"], input[type="number"], input[type="password"], input[type="datetime-local"], select {
     height: 34px;
     background: hsl(var(--background));
@@ -355,27 +429,28 @@
   .check-pill input { accent-color: hsl(var(--rose)); width: 14px; height: 14px; margin: 0; }
   .check-pill.checked { border-color: hsl(var(--rose) / 0.5); background: hsl(var(--rose-bg)); color: hsl(var(--rose)); font-weight: 500; }
 
-  /* 数据表 */
-  .table-wrap { overflow-x: auto; }
+  /* 数据表（吸顶表头 + 骨架屏 + 一键复制） */
+  .table-wrap { overflow-x: auto; max-height: 680px; overflow-y: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 13px; }
   thead th {
+    position: sticky; top: 0; z-index: 5;
     padding: 10px 14px;
     text-align: left;
     font-size: 12px; font-weight: 500;
     color: hsl(var(--muted-foreground));
-    background: hsl(var(--muted) / 0.45);
+    background: hsl(var(--surface));
     border-bottom: 1px solid hsl(var(--border));
     white-space: nowrap;
   }
   tbody td {
-    padding: 11px 14px;
+    padding: 10px 14px;
     border-bottom: 1px solid hsl(var(--border));
     vertical-align: middle;
   }
   tbody tr { transition: background-color 0.12s; }
   tbody tr:hover { background: hsl(var(--muted) / 0.35); }
-  tbody tr.row-flagged { background: hsl(var(--rose-bg) / 0.55); }
-  tbody tr.row-flagged:hover { background: hsl(var(--rose-bg) / 0.85); }
+  tbody tr.row-flagged { background: hsl(var(--rose-bg) / 0.52); }
+  tbody tr.row-flagged:hover { background: hsl(var(--rose-bg) / 0.82); }
   tbody tr:last-child td { border-bottom: none; }
 
   .clickable {
@@ -383,10 +458,28 @@
     font-weight: 500;
     cursor: pointer;
     text-decoration: none;
-    border-bottom: 1px dashed hsl(var(--muted-foreground) / 0.5);
+    border-bottom: 1px dashed hsl(var(--muted-foreground) / 0.45);
     transition: color 0.12s, border-color 0.12s;
   }
   .clickable:hover { color: hsl(var(--chart-total)); border-color: hsl(var(--chart-total)); }
+
+  .copy-btn {
+    border: none; background: transparent; color: hsl(var(--muted-foreground));
+    cursor: pointer; padding: 2px 4px; border-radius: 4px;
+    display: inline-flex; align-items: center; opacity: 0.55;
+    transition: opacity 0.12s, background-color 0.12s, color 0.12s;
+    vertical-align: middle;
+  }
+  .copy-btn:hover { opacity: 1; background: hsl(var(--accent)); color: hsl(var(--foreground)); }
+
+  /* 骨架屏加载动画 */
+  .skel {
+    height: 14px; border-radius: 4px;
+    background: linear-gradient(90deg, hsl(var(--muted)) 25%, hsl(var(--accent)) 50%, hsl(var(--muted)) 75%);
+    background-size: 200% 100%;
+    animation: skelShimmer 1.2s ease-in-out infinite;
+  }
+  @keyframes skelShimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
 
   /* 分页栏 */
   .pager {
@@ -407,7 +500,7 @@
   .auth-card { width: 100%; max-width: 460px; padding: 28px; box-shadow: var(--shadow-lg); }
   .auth-card h2 { margin: 12px 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; }
 
-  /* 弹窗（替代浏览器 prompt/alert） */
+  /* 弹窗 */
   .modal-backdrop {
     position: fixed; inset: 0; z-index: 60;
     background: rgb(2 8 23 / 0.55);
@@ -415,9 +508,27 @@
     display: none; align-items: center; justify-content: center; padding: 20px;
   }
   .modal-backdrop.open { display: flex; }
-  .modal { width: 100%; max-width: 440px; padding: 22px; box-shadow: var(--shadow-lg); }
+  .modal { width: 100%; max-width: 460px; padding: 22px; box-shadow: var(--shadow-lg); max-height: 88vh; display: flex; flex-direction: column; }
+  .modal.modal-lg { max-width: 600px; }
   .modal h3 { margin: 0 0 6px; font-size: 16px; font-weight: 600; }
   .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+  .radio-card {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 10px 12px; border-radius: var(--radius);
+    border: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+    cursor: pointer; margin-bottom: 8px;
+    transition: border-color 0.15s, background-color 0.15s;
+  }
+  .radio-card:hover { background: hsl(var(--accent) / 0.5); }
+  .radio-card input { margin-top: 3px; accent-color: hsl(var(--rose)); }
+  .rules-scroll { overflow-y: auto; max-height: 320px; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+  .rule-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 10px; border-radius: calc(var(--radius) - 2px);
+    border: 1px solid hsl(var(--border)); background: hsl(var(--background));
+    font-size: 12.5px;
+  }
 
   /* Toast 提示 */
   .toast-stack {
@@ -426,7 +537,7 @@
   }
   .toast {
     pointer-events: auto;
-    min-width: 240px; max-width: 380px;
+    min-width: 240px; max-width: 400px;
     padding: 11px 14px;
     border-radius: var(--radius);
     background: hsl(var(--popover));
@@ -445,9 +556,8 @@
   .empty-state { padding: 36px 16px; text-align: center; color: hsl(var(--muted-foreground)); font-size: 13px; }
 
   @media (max-width: 820px) {
-    .topbar { height: auto; padding: 10px 0; }
-    .topbar-inner { padding: 0 14px; flex-wrap: wrap; }
-    .container { padding: 14px 14px 32px; }
+    .topbar-inner { padding: 10px 14px; }
+    .container { padding: 14px 14px 36px; }
   }
 </style>
 </head>
@@ -491,18 +601,18 @@
         <div style="min-width:0;">
           <h1 class="brand-title">
             <span>用户访问审计看板</span>
-            <span class="pill pill-muted">AccessAudit</span>
+            <span class="pill pill-muted">v1.2</span>
             <span class="pill pill-ok" id="credSourceBadge" style="display:none;" title="当前命中的管理员凭据来源"></span>
-            <span class="pill pill-warn" id="blockRulesBadge" style="display:none;">0 条主动拦截规则</span>
+            <button type="button" class="pill pill-warn pill-btn" id="blockRulesBadge" style="display:none;" title="点击管理节点主动拦截规则">0 条主动拦截规则</button>
           </h1>
-          <div class="brand-sub">xboard-core 域名嗅探聚合 · 违规标红与节点主动拦截闭环</div>
+          <div class="brand-sub">xboard-core 域名嗅探聚合 · 异常行为预警 · 看板一键封禁闭环</div>
         </div>
       </div>
 
       <div class="topbar-actions">
         <a class="btn btn-outline btn-sm" href="{{ $adminUrl ?? '/' }}">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg>
-          返回 Xboard 后台
+          返回后台
         </a>
 
         <div class="seg" id="hoursSeg" role="group" aria-label="统计时间窗口">
@@ -511,22 +621,27 @@
           <button type="button" data-hours="168">7d</button>
         </div>
 
+        <button class="btn btn-outline btn-sm" id="btnOpenRules" title="查看、新增或移除节点侧主动封禁规则">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
+          拦截规则
+        </button>
+
         <button class="btn btn-outline btn-sm" id="btnAutoRefresh" title="每 30 秒自动刷新统计与明细">
           <span class="dot dot-off" id="autoDot"></span>
           <span id="autoLabel">自动刷新</span>
         </button>
 
-        <button class="btn btn-outline btn-sm" id="btnRefresh" title="立即强制刷新（跳过 30s 缓存）">
+        <button class="btn btn-outline btn-sm" id="btnRefresh" title="立即强制刷新（快捷键 r）">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>
           刷新
         </button>
 
         <button class="btn btn-outline btn-sm" id="btnExport">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>
-          导出 CSV
+          导出
         </button>
 
-        <button class="btn btn-danger-outline btn-sm" id="btnOpenPurge">清理日志</button>
+        <button class="btn btn-danger-outline btn-sm" id="btnOpenPurge">清理</button>
 
         <button class="btn btn-outline btn-icon btn-sm" id="btnTheme" title="切换亮色 / 暗黑主题（与 Xboard 后台同步）" aria-label="切换主题">
           <svg id="icoSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display:none;"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
@@ -539,6 +654,24 @@
   </header>
 
   <main class="container">
+    <!-- 异常行为预警卡片（有高危违规或 1h 高频突发用户时自动显示） -->
+    <section class="card anomaly-card" id="anomalyCard" style="display:none;">
+      <div class="card-head" style="padding-bottom:10px;">
+        <div>
+          <h2 class="card-title">
+            <span class="dot dot-pulse"></span>
+            <span>异常行为预警</span>
+            <span class="pill pill-danger num" id="anomalyCountBadge">0 人</span>
+          </h2>
+          <p class="card-desc">基于违规次数与近 1 小时突发访问频率自动检测（可在插件设置调整阈值）</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnToggleAnomaly">收起</button>
+      </div>
+      <div class="card-body" id="anomalyBody">
+        <div class="anomaly-list" id="anomalyList"></div>
+      </div>
+    </section>
+
     <!-- KPI 概览 -->
     <section class="kpi-grid">
       <div class="card kpi-card">
@@ -568,36 +701,38 @@
         <div class="kpi-sub">周期内去重用户数</div>
       </div>
 
-      <div class="card kpi-card" id="kpiFlaggedCard">
+      <div class="card kpi-card is-clickable" id="kpiFlaggedCard" data-triage-quick="flagged" title="点击快速筛选违规命中记录">
         <div class="kpi-top">
           <span class="kpi-label">违规规则命中</span>
           <span class="kpi-ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg></span>
         </div>
         <div class="kpi-val num" id="kpiFlagged">-</div>
         <div class="kpi-sub" id="kpiFlaggedSub">命中 violation_rules 的记录</div>
+        <div class="kpi-meter"><div class="kpi-meter-fill" id="kpiFlaggedBar" style="background:hsl(var(--rose));"></div></div>
       </div>
 
-      <div class="card kpi-card" id="kpiBlockedCard">
+      <div class="card kpi-card is-clickable" id="kpiBlockedCard" data-triage-quick="block" title="点击快速筛选节点主动拦截记录">
         <div class="kpi-top">
           <span class="kpi-label">节点主动拦截</span>
           <span class="kpi-ico"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg></span>
         </div>
         <div class="kpi-val num" id="kpiBlocked">-</div>
         <div class="kpi-sub" id="kpiBlockedSub">Xray 路由 action=block 阻断</div>
+        <div class="kpi-meter"><div class="kpi-meter-fill" id="kpiBlockedBar" style="background:hsl(var(--amber));"></div></div>
       </div>
     </section>
 
-    <!-- 趋势图表（纯原生 SVG，零外部 CDN 依赖） -->
+    <!-- 趋势图表（纯原生 SVG + 交互图例开关 + ResizeObserver） -->
     <section class="card section-gap">
       <div class="card-head">
         <div>
           <h2 class="card-title">访问与拦截趋势</h2>
           <p class="card-desc" id="chartSubtitle">按小时统计访问命中、违规命中与主动阻断变化</p>
         </div>
-        <div class="chart-legend">
-          <span class="legend-item"><span class="legend-swatch" style="background:hsl(var(--chart-total));"></span>总命中</span>
-          <span class="legend-item"><span class="legend-swatch" style="background:hsl(var(--chart-flagged));"></span>违规命中</span>
-          <span class="legend-item"><span class="legend-swatch" style="background:hsl(var(--chart-blocked));"></span>主动拦截</span>
+        <div class="chart-legend" id="chartLegend">
+          <button type="button" class="legend-btn" data-series="total"><span class="legend-swatch" style="background:hsl(var(--chart-total));"></span>总命中</button>
+          <button type="button" class="legend-btn" data-series="flagged"><span class="legend-swatch" style="background:hsl(var(--chart-flagged));"></span>违规命中</button>
+          <button type="button" class="legend-btn" data-series="blocked"><span class="legend-swatch" style="background:hsl(var(--chart-blocked));"></span>主动拦截</button>
         </div>
       </div>
       <div class="card-body">
@@ -614,7 +749,7 @@
         <div class="card-head">
           <div>
             <h2 class="card-title">违规命中排行（Top 用户）</h2>
-            <p class="card-desc">点击用户名可直接下钻筛选该用户的明细日志</p>
+            <p class="card-desc">点击用户名可直接下钻排查该用户的违规明细</p>
           </div>
         </div>
         <div class="card-body">
@@ -628,7 +763,7 @@
         <div class="card-head">
           <div>
             <h2 class="card-title">热门访问域名（Top 15）</h2>
-            <p class="card-desc">点击域名可直接定位访问过该域名的全部用户</p>
+            <p class="card-desc">点击域名下钻访问用户，或点击右侧「封禁」一键下发节点拦截</p>
           </div>
         </div>
         <div class="card-body">
@@ -640,47 +775,57 @@
     </section>
 
     <!-- 明细查询表 -->
-    <section class="card">
+    <section class="card" id="logsCard">
       <div class="card-head">
         <div>
           <h2 class="card-title">
             <span>访问明细日志</span>
             <span class="pill pill-muted num" id="totalBadge">0 条</span>
           </h2>
-          <p class="card-desc">支持按邮箱、UID、节点、域名、动作及精确时间区间组合筛选</p>
+          <p class="card-desc">支持快速分流视图、组合筛选、点击复制与一键封禁目标域名</p>
         </div>
-        <div style="display:flex; align-items:center; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div class="seg" id="triageSeg" role="group" aria-label="快速筛选视图">
+            <button type="button" data-triage="all" class="active">全部</button>
+            <button type="button" data-triage="flagged">仅违规</button>
+            <button type="button" data-triage="block">仅拦截</button>
+            <button type="button" data-triage="direct">放行</button>
+          </div>
           <span class="pill pill-ok" id="lastUpdatedBadge" style="display:none;">已同步</span>
         </div>
       </div>
 
       <div class="filter-bar">
         <div class="filter-row">
-          <input id="fEmail" type="text" placeholder="用户邮箱关键词" style="width:190px;" />
-          <input id="fUid" type="number" placeholder="UID" style="width:88px;" />
-          <input id="fNode" type="number" placeholder="节点 ID" style="width:94px;" />
-          <input id="fHost" type="text" placeholder="目标域名（如 example.com）" style="width:220px;" />
+          <input id="fEmail" type="text" placeholder="用户邮箱关键词" style="width:185px;" />
+          <input id="fUid" type="number" placeholder="UID" style="width:86px;" />
+          <input id="fNode" type="number" placeholder="节点 ID" style="width:90px;" />
+          <input id="fHost" type="text" placeholder="目标域名（快捷键 / 聚焦）" style="width:225px;" />
           <select id="fAction" aria-label="出站动作">
             <option value="">全部动作</option>
             <option value="direct">direct（放行）</option>
             <option value="block">block（拦截）</option>
           </select>
           <label class="check-pill" id="fFlaggedLabel">
-            <input id="fFlagged" type="checkbox" /> 仅看违规命中
+            <input id="fFlagged" type="checkbox" /> 仅看违规
           </label>
         </div>
         <div class="filter-row">
-          <span class="muted" style="font-size:12px;">时间范围：</span>
+          <span class="muted" style="font-size:12px;">时间：</span>
           <input id="fFrom" type="datetime-local" aria-label="开始时间" />
           <span class="muted" style="font-size:12px;">至</span>
           <input id="fTo" type="datetime-local" aria-label="结束时间" />
           <button type="button" class="btn btn-outline btn-sm" id="btnQuick1h">近 1 小时</button>
           <button type="button" class="btn btn-outline btn-sm" id="btnQuickToday">今日</button>
+          <span class="muted" style="font-size:11.5px; margin-left:4px; display:inline-flex; align-items:center; gap:4px;">
+            <kbd>/</kbd>搜域名 <kbd>r</kbd>刷新 <kbd>Esc</kbd>关窗
+          </span>
           <div style="margin-left:auto; display:flex; gap:8px;">
             <button type="button" class="btn btn-primary btn-sm" id="btnSearch">查询</button>
             <button type="button" class="btn btn-outline btn-sm" id="btnReset">重置</button>
           </div>
         </div>
+        <div class="chips-row" id="activeFilterChips"></div>
       </div>
 
       <div class="table-wrap">
@@ -695,10 +840,11 @@
               <th>协议 / 动作</th>
               <th>次数</th>
               <th>审计状态</th>
+              <th style="text-align:right;">处置</th>
             </tr>
           </thead>
           <tbody id="logsBody">
-            <tr><td colspan="8" class="empty-state">加载中...</td></tr>
+            <tr><td colspan="9" class="empty-state">加载中...</td></tr>
           </tbody>
         </table>
       </div>
@@ -719,6 +865,70 @@
   </main>
 </div>
 
+<!-- 一键封禁域名确认弹窗 -->
+<div class="modal-backdrop" id="blockModal" role="dialog" aria-modal="true" aria-labelledby="blockModalTitle">
+  <div class="card modal">
+    <h3 id="blockModalTitle">一键下发节点主动拦截</h3>
+    <p class="muted" style="margin:0 0 12px; font-size:13px;">
+      规则将写入插件 <code>block_rules</code>，所有已接入的 <code>xboard-core</code> 节点会在下个同步周期（默认 ≤ 5 分钟）通过 ETag/304 增量拉取并在 Xray 路由层直接阻断（<code>action=block</code>）。
+    </p>
+    <div style="margin-bottom:10px; font-size:12.5px;">
+      目标主机：<strong class="mono" id="blockTargetPreview">-</strong>
+    </div>
+    <div id="blockScopeGroup">
+      <label class="radio-card" id="blockOptDomainCard">
+        <input type="radio" name="blockScope" value="domain" checked />
+        <div>
+          <div style="font-weight:600; font-size:13px;">封禁域名及全部子域名（推荐）</div>
+          <div class="muted mono" style="font-size:12px;" id="blockOptDomainText">domain:-</div>
+        </div>
+      </label>
+      <label class="radio-card" id="blockOptFullCard">
+        <input type="radio" name="blockScope" value="full" />
+        <div>
+          <div style="font-weight:600; font-size:13px;">仅精确封禁当前主机名</div>
+          <div class="muted mono" style="font-size:12px;" id="blockOptFullText">full:-</div>
+        </div>
+      </label>
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm" data-close-modal="blockModal">取消</button>
+      <button type="button" class="btn btn-danger btn-sm" id="btnConfirmBlock">确认下发封禁</button>
+    </div>
+  </div>
+</div>
+
+<!-- 主动拦截规则管理弹窗 -->
+<div class="modal-backdrop" id="rulesModal" role="dialog" aria-modal="true" aria-labelledby="rulesModalTitle">
+  <div class="card modal modal-lg">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px;">
+      <h3 id="rulesModalTitle" style="margin:0;">节点主动拦截规则管理</h3>
+      <span class="pill pill-warn num" id="rulesModalCount">0 条生效</span>
+    </div>
+    <p class="muted" style="margin:0 0 12px; font-size:12.5px;">
+      支持 <code>example.com</code> / <code>*.ads.com</code> / <code>full:a.com</code> / <code>keyword:xxx</code> / <code>regexp:^ad\.</code> / IP 与 CIDR。增删后立即保存至插件配置，节点按同步周期自动生效。
+    </p>
+    <div style="display:flex; gap:8px; margin-bottom:14px;">
+      <input id="newRuleInput" type="text" placeholder="输入新拦截规则，如 *.ads.example.com 或 1.2.3.4/32" style="flex:1;" />
+      <button type="button" class="btn btn-primary btn-sm" id="btnAddRule" style="height:34px;">添加规则</button>
+    </div>
+
+    <div style="font-size:12px; font-weight:600; margin-bottom:6px; color:hsl(var(--muted-foreground));">主动拦截规则（block_rules · 可在线增删）</div>
+    <div class="rules-scroll" id="editableRulesList" style="margin-bottom:12px;">
+      <div class="empty-state" style="padding:18px;">加载中...</div>
+    </div>
+
+    <div id="inheritedRulesWrap" style="display:none;">
+      <div style="font-size:12px; font-weight:600; margin-bottom:6px; color:hsl(var(--muted-foreground));">继承自违规规则（violation_rules 的 block: 前缀 · 仅展示）</div>
+      <div class="rules-scroll" id="inheritedRulesList" style="max-height:130px;"></div>
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm" data-close-modal="rulesModal">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- 清理日志弹窗 -->
 <div class="modal-backdrop" id="purgeModal" role="dialog" aria-modal="true" aria-labelledby="purgeModalTitle">
   <div class="card modal">
@@ -732,7 +942,7 @@
     <label style="display:block; font-size:12px; font-weight:500; margin-bottom:6px;" for="purgeDaysInput">保留天数（≥ 1）</label>
     <input id="purgeDaysInput" type="number" min="1" value="14" style="width:100%;" />
     <div class="modal-actions">
-      <button type="button" class="btn btn-outline btn-sm" id="btnCancelPurge">取消</button>
+      <button type="button" class="btn btn-outline btn-sm" data-close-modal="purgeModal">取消</button>
       <button type="button" class="btn btn-danger btn-sm" id="btnConfirmPurge">确认清理</button>
     </div>
   </div>
@@ -748,6 +958,13 @@ let curHours = 24;
 let pageSize = 50;
 let autoTimer = null;
 let lastTimeline = [];
+let lastStatsData = null;
+let lastLogsData = [];
+let logsAbortCtrl = null;
+let pendingBlockHost = '';
+let compiledBlockSet = new Set();
+let rulesCache = { editable: [], inherited: [], compiled: [], count: 0 };
+const chartSeriesVisible = { total: true, flagged: true, blocked: true };
 
 /* ---------------- 主题同步（与 Xboard 后台 vite-ui-theme 完全一致） ---------------- */
 function getEffectiveDark() {
@@ -777,7 +994,6 @@ function toggleTheme() {
 window.addEventListener('storage', (e) => {
   if (e.key === 'vite-ui-theme') applyThemeUI();
   if (e.key && TOKEN_KEYS.includes(e.key)) {
-    // 后台在同容器重新登录后，主动失效内存中的旧凭据缓存，确保下次请求优先选用最新 XBOARD_ACCESS_TOKEN
     if (!activeCredential || e.key === 'XBOARD_ACCESS_TOKEN') {
       activeCredential = null;
       credentialVerified = false;
@@ -785,7 +1001,7 @@ window.addEventListener('storage', (e) => {
   }
 });
 
-/* ---------------- Toast 提示 ---------------- */
+/* ---------------- Toast 与剪贴板 ---------------- */
 function toast(msg, kind = 'ok') {
   const stack = document.getElementById('toastStack');
   const el = document.createElement('div');
@@ -793,6 +1009,27 @@ function toast(msg, kind = 'ok') {
   el.textContent = msg;
   stack.appendChild(el);
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.2s'; setTimeout(() => el.remove(), 220); }, 3200);
+}
+
+async function copyText(text) {
+  if (!text) return;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    toast(`已复制：${text}`);
+  } catch {
+    toast('复制失败，请手动选中复制', 'err');
+  }
 }
 
 /* ---------------- 鉴权凭据自动识别与回退 ---------------- */
@@ -914,6 +1151,13 @@ function clearManualTokenIfMatches(failedToken) {
   return cleared;
 }
 
+function closeAllModals() {
+  for (const id of ['purgeModal', 'blockModal', 'rulesModal']) {
+    const el = document.getElementById(id);
+    if (el) el.classList.remove('open');
+  }
+}
+
 async function fetchWithAuth(url, options = {}) {
   const candidates = buildCandidateOrder();
   if (!candidates.length) {
@@ -949,17 +1193,30 @@ async function fetchWithAuth(url, options = {}) {
 
   stopAutoRefresh();
   setActiveCredential(null);
-  const modal = document.getElementById('purgeModal');
-  if (modal) modal.classList.remove('open');
+  closeAllModals();
   const clearedHint = clearedManual ? '（已自动清理失效的旧手动凭据 access_audit_admin_token）' : '';
   showAuth(`管理员鉴权失败（HTTP ${lastStatus}，已依次尝试：${triedLabels.join(' → ')}）${clearedHint}。请确认已登录 Xboard 后台，或重新粘贴有效管理员 Token。`);
   throw new Error('unauthorized');
 }
 
-async function apiGet(path) {
-  const res = await fetchWithAuth(API_BASE + path, { headers: { Accept: 'application/json' } });
+async function apiGet(path, options = {}) {
+  const res = await fetchWithAuth(API_BASE + path, {
+    ...options,
+    headers: { Accept: 'application/json', ...(options.headers || {}) },
+  });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return res.json();
+}
+
+async function apiPost(path, body) {
+  const res = await fetchWithAuth(API_BASE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(payload.message || ('HTTP ' + res.status));
+  return payload;
 }
 
 function showAuth(msg) {
@@ -1000,7 +1257,7 @@ function retryAutoDetect() {
   boot();
 }
 
-/* ---------------- 格式化与安全转义 ---------------- */
+/* ---------------- 格式化、规则匹配与安全转义 ---------------- */
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
@@ -1035,6 +1292,40 @@ function parseDatetimeLocalUnix(id) {
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
 }
 
+function isIPLiteral(host) {
+  const h = String(host || '').trim().replace(/^\[|\]$/g, '');
+  if (!h) return false;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h)) return true;
+  if (h.includes(':')) return true;
+  return false;
+}
+
+function isHostBlocked(host) {
+  const h = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || !compiledBlockSet.size) return false;
+  if (compiledBlockSet.has(h) || compiledBlockSet.has('full:' + h) || compiledBlockSet.has('domain:' + h)) {
+    return true;
+  }
+  const parts = h.split('.');
+  for (let i = 1; i < parts.length - 1; i++) {
+    const parent = parts.slice(i).join('.');
+    if (compiledBlockSet.has('domain:' + parent)) return true;
+  }
+  return false;
+}
+
+function ruleKindLabel(norm) {
+  if (norm.startsWith('domain:')) return '域名后缀';
+  if (norm.startsWith('full:')) return '精确域名';
+  if (norm.startsWith('keyword:')) return '关键词';
+  if (norm.startsWith('regexp:')) return '正则';
+  if (norm.startsWith('geosite:') || norm.startsWith('geoip:')) return 'Geo 集合';
+  if (norm.includes('/')) return 'CIDR';
+  return 'IP';
+}
+
+const COPY_ICON_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>';
+
 /* ---------------- 原生 SVG 交互趋势图 ---------------- */
 function renderTrendChart(points) {
   lastTimeline = points || [];
@@ -1049,16 +1340,17 @@ function renderTrendChart(points) {
   }
 
   const width = Math.max(container.clientWidth || 720, 320);
-  const height = 220;
-  const pad = { top: 14, right: 16, bottom: 28, left: 46 };
+  const height = 224;
+  const pad = { top: 14, right: 16, bottom: 28, left: 48 };
   const plotW = width - pad.left - pad.right;
   const plotH = height - pad.top - pad.bottom;
 
   let maxVal = 1;
   for (const p of points) {
-    if (p.total_hits > maxVal) maxVal = p.total_hits;
+    if (chartSeriesVisible.total && p.total_hits > maxVal) maxVal = p.total_hits;
+    if (chartSeriesVisible.flagged && p.flagged_hits > maxVal) maxVal = p.flagged_hits;
+    if (chartSeriesVisible.blocked && p.blocked_hits > maxVal) maxVal = p.blocked_hits;
   }
-  // 顶部留 12% 余量并取整刻度
   const yMax = Math.max(4, Math.ceil(maxVal * 1.12));
   const stepX = points.length > 1 ? plotW / (points.length - 1) : plotW;
   const xOf = (i) => pad.left + (points.length > 1 ? i * stepX : plotW / 2);
@@ -1072,7 +1364,6 @@ function renderTrendChart(points) {
     </linearGradient>
   </defs>`;
 
-  // 水平网格线（4 条）
   for (let i = 0; i <= 4; i++) {
     const val = Math.round((yMax / 4) * i);
     const y = yOf(val);
@@ -1080,30 +1371,29 @@ function renderTrendChart(points) {
     out += `<text x="${pad.left - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="hsl(var(--muted-foreground))" font-size="11" class="num">${val >= 1000 ? (val / 1000).toFixed(1) + 'k' : val}</text>`;
   }
 
-  // 总命中面积 + 折线
-  const linePts = points.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.total_hits).toFixed(1)}`);
-  const areaPath = `M ${xOf(0).toFixed(1)},${(pad.top + plotH).toFixed(1)} L ${linePts.join(' L ')} L ${xOf(points.length - 1).toFixed(1)},${(pad.top + plotH).toFixed(1)} Z`;
-  out += `<path d="${areaPath}" fill="url(#areaTotalGrad)"/>`;
-  out += `<polyline fill="none" stroke="hsl(var(--chart-total))" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${linePts.join(' ')}"/>`;
+  if (chartSeriesVisible.total) {
+    const linePts = points.map((p, i) => `${xOf(i).toFixed(1)},${yOf(p.total_hits).toFixed(1)}`);
+    const areaPath = `M ${xOf(0).toFixed(1)},${(pad.top + plotH).toFixed(1)} L ${linePts.join(' L ')} L ${xOf(points.length - 1).toFixed(1)},${(pad.top + plotH).toFixed(1)} Z`;
+    out += `<path d="${areaPath}" fill="url(#areaTotalGrad)"/>`;
+    out += `<polyline fill="none" stroke="hsl(var(--chart-total))" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" points="${linePts.join(' ')}"/>`;
+  }
 
-  // 违规 / 拦截叠加柱
   const barW = Math.max(3, Math.min(10, stepX * 0.35));
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
     const cx = xOf(i);
-    if (p.flagged_hits > 0) {
+    if (chartSeriesVisible.flagged && p.flagged_hits > 0) {
       const y = yOf(p.flagged_hits);
       const h = Math.max(2, pad.top + plotH - y);
-      out += `<rect x="${(cx - barW).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="hsl(var(--chart-flagged))" opacity="0.85"/>`;
+      out += `<rect x="${(cx - barW).toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="hsl(var(--chart-flagged))" opacity="0.88"/>`;
     }
-    if (p.blocked_hits > 0) {
+    if (chartSeriesVisible.blocked && p.blocked_hits > 0) {
       const y = yOf(p.blocked_hits);
       const h = Math.max(2, pad.top + plotH - y);
-      out += `<rect x="${cx.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="hsl(var(--chart-blocked))" opacity="0.85"/>`;
+      out += `<rect x="${cx.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${h.toFixed(1)}" rx="2" fill="hsl(var(--chart-blocked))" opacity="0.88"/>`;
     }
   }
 
-  // X 轴稀疏刻度（最多 7 个）
   const tickCount = Math.min(7, points.length);
   const tickEvery = Math.max(1, Math.floor((points.length - 1) / Math.max(1, tickCount - 1)));
   for (let i = 0; i < points.length; i += tickEvery) {
@@ -1111,7 +1401,6 @@ function renderTrendChart(points) {
     out += `<text x="${x.toFixed(1)}" y="${height - 6}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="11" class="num">${esc(fmtShortTime(points[i].ts, multiDay))}</text>`;
   }
 
-  // 交互准线 & 高亮点
   out += `<line id="chartHoverLine" x1="0" y1="${pad.top}" x2="0" y2="${pad.top + plotH}" stroke="hsl(var(--muted-foreground))" stroke-dasharray="3 3" stroke-width="1" style="display:none;"/>`;
   out += `<circle id="chartHoverDot" cx="0" cy="0" r="4" fill="hsl(var(--chart-total))" stroke="hsl(var(--background))" stroke-width="2" style="display:none;"/>`;
   out += `<rect id="chartHitbox" x="${pad.left}" y="${pad.top}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;"/>`;
@@ -1129,7 +1418,7 @@ function renderTrendChart(points) {
     const idx = Math.max(0, Math.min(points.length - 1, Math.round((relX - pad.left) / Math.max(1, stepX))));
     const p = points[idx];
     const cx = xOf(idx);
-    const cy = yOf(p.total_hits);
+    const cy = yOf(chartSeriesVisible.total ? p.total_hits : Math.max(p.flagged_hits, p.blocked_hits));
 
     hoverLine.setAttribute('x1', cx.toFixed(1));
     hoverLine.setAttribute('x2', cx.toFixed(1));
@@ -1145,10 +1434,10 @@ function renderTrendChart(points) {
       <div class="tt-row"><span style="color:hsl(var(--amber));">节点拦截</span><strong class="num" style="color:hsl(var(--amber));">${fmtNum(p.blocked_hits)}</strong></div>
     `;
     tooltip.style.display = 'block';
-    const ttW = tooltip.offsetWidth || 180;
+    const ttW = tooltip.offsetWidth || 185;
     const left = (cx + 14 + ttW > width) ? Math.max(8, cx - ttW - 14) : cx + 14;
     tooltip.style.left = left + 'px';
-    tooltip.style.top = Math.max(6, Math.min(height - 110, cy - 20)) + 'px';
+    tooltip.style.top = Math.max(6, Math.min(height - 115, cy - 20)) + 'px';
   });
 
   hitbox.addEventListener('mouseleave', () => {
@@ -1158,7 +1447,153 @@ function renderTrendChart(points) {
   });
 }
 
-/* ---------------- 数据加载 ---------------- */
+/* ---------------- 主动拦截规则同步 & 渲染 ---------------- */
+function applyRulesState(data) {
+  rulesCache = data || { editable: [], inherited: [], compiled: [], count: 0 };
+  compiledBlockSet = new Set((rulesCache.compiled || []).map(r => String(r).toLowerCase()));
+  updateBlockRulesBadge(rulesCache.count || compiledBlockSet.size);
+  renderRulesModalList();
+  if (lastStatsData) renderTopHosts(lastStatsData.top_hosts || []);
+  if (lastLogsData.length) renderLogsRows(lastLogsData);
+}
+
+function updateBlockRulesBadge(count) {
+  const brBadge = document.getElementById('blockRulesBadge');
+  const modalCount = document.getElementById('rulesModalCount');
+  if (modalCount) modalCount.textContent = `${fmtNum(count)} 条生效`;
+  if (!brBadge) return;
+  if (count > 0) {
+    brBadge.textContent = `${fmtNum(count)} 条主动拦截规则 · 管理`;
+    brBadge.style.display = 'inline-flex';
+  } else {
+    brBadge.style.display = 'none';
+  }
+}
+
+async function loadBlockRules() {
+  const res = await apiGet('/block-rules');
+  applyRulesState(res.data || {});
+}
+
+function renderRulesModalList() {
+  const editEl = document.getElementById('editableRulesList');
+  const inhWrap = document.getElementById('inheritedRulesWrap');
+  const inhEl = document.getElementById('inheritedRulesList');
+  if (!editEl) return;
+
+  const editable = rulesCache.editable || [];
+  editEl.innerHTML = editable.length
+    ? editable.map(item => `
+        <div class="rule-row">
+          <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+            <span class="pill pill-muted">${esc(ruleKindLabel(item.normalized))}</span>
+            <span class="mono truncate" title="${esc(item.normalized)}">${esc(item.normalized)}</span>
+          </div>
+          <button type="button" class="btn btn-danger-outline btn-xs" data-remove-rule="${esc(item.normalized)}">移除</button>
+        </div>
+      `).join('')
+    : '<div class="empty-state" style="padding:18px;">暂无自定义主动拦截规则，可在上方添加或直接在日志行点击「封禁」</div>';
+
+  const inherited = rulesCache.inherited || [];
+  if (inherited.length) {
+    inhWrap.style.display = 'block';
+    inhEl.innerHTML = inherited.map(item => `
+      <div class="rule-row">
+        <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+          <span class="pill pill-danger">违规联动</span>
+          <span class="mono truncate" title="${esc(item.normalized)}">${esc(item.normalized)}</span>
+        </div>
+        <span class="muted" style="font-size:11px;">来自 violation_rules</span>
+      </div>
+    `).join('');
+  } else {
+    inhWrap.style.display = 'none';
+    inhEl.innerHTML = '';
+  }
+}
+
+function openBlockModal(host) {
+  const cleanHost = String(host || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!cleanHost) return;
+  pendingBlockHost = cleanHost;
+  document.getElementById('blockTargetPreview').textContent = cleanHost;
+
+  const isIP = isIPLiteral(cleanHost);
+  const optDomainCard = document.getElementById('blockOptDomainCard');
+  const optFullCard = document.getElementById('blockOptFullCard');
+  const radioDomain = optDomainCard.querySelector('input');
+  const radioFull = optFullCard.querySelector('input');
+
+  if (isIP) {
+    document.getElementById('blockOptDomainText').textContent = cleanHost;
+    optDomainCard.querySelector('div > div').textContent = '封禁该目标 IP 地址';
+    optFullCard.style.display = 'none';
+    radioDomain.checked = true;
+  } else {
+    optDomainCard.querySelector('div > div').textContent = '封禁域名及全部子域名（推荐）';
+    document.getElementById('blockOptDomainText').textContent = `domain:${cleanHost}`;
+    document.getElementById('blockOptFullText').textContent = `full:${cleanHost}`;
+    optFullCard.style.display = 'flex';
+    radioDomain.checked = true;
+    radioFull.checked = false;
+  }
+  document.getElementById('blockModal').classList.add('open');
+}
+
+async function submitBlockRule(action, rule) {
+  const res = await apiPost('/block-rules', { action, rule });
+  const data = res.data || {};
+  applyRulesState(data);
+  toast(data.message || (action === 'add' ? '已添加拦截规则' : '已移除拦截规则'), data.inherited_only ? 'err' : 'ok');
+  return data;
+}
+
+/* ---------------- 数据加载与渲染 ---------------- */
+function syncTriageUI() {
+  const action = document.getElementById('fAction').value;
+  const flagged = document.getElementById('fFlagged').checked;
+  let active = 'all';
+  if (flagged && !action) active = 'flagged';
+  else if (!flagged && action === 'block') active = 'block';
+  else if (!flagged && action === 'direct') active = 'direct';
+  document.querySelectorAll('#triageSeg button').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-triage') === active);
+  });
+  document.getElementById('fFlaggedLabel').classList.toggle('checked', flagged);
+}
+
+function renderActiveFilterChips() {
+  const box = document.getElementById('activeFilterChips');
+  if (!box) return;
+  const chips = [];
+  const addChip = (key, label) => chips.push(`<span class="filter-chip">${esc(label)}<button type="button" data-clear-filter="${key}" aria-label="清除筛选">×</button></span>`);
+
+  const email = document.getElementById('fEmail').value.trim();
+  const uid = document.getElementById('fUid').value.trim();
+  const node = document.getElementById('fNode').value.trim();
+  const host = document.getElementById('fHost').value.trim();
+  const action = document.getElementById('fAction').value;
+  const flagged = document.getElementById('fFlagged').checked;
+  const fromVal = document.getElementById('fFrom').value;
+  const toVal = document.getElementById('fTo').value;
+
+  if (email) addChip('fEmail', `邮箱: ${email}`);
+  if (uid) addChip('fUid', `UID: #${uid}`);
+  if (node) addChip('fNode', `节点: #${node}`);
+  if (host) addChip('fHost', `域名: ${host}`);
+  if (action) addChip('fAction', `动作: ${action}`);
+  if (flagged) addChip('fFlagged', '仅违规命中');
+  if (fromVal || toVal) addChip('timeRange', `时间: ${fromVal || '不限'} ~ ${toVal || '现在'}`);
+
+  if (chips.length) {
+    box.innerHTML = `<span class="muted" style="font-size:11.5px;">已启用筛选：</span>` + chips.join('') + `<button type="button" class="btn btn-ghost btn-xs" id="btnClearChips">清空全部</button>`;
+    box.classList.add('has-chips');
+  } else {
+    box.innerHTML = '';
+    box.classList.remove('has-chips');
+  }
+}
+
 function buildFilterQuery(page) {
   const p = new URLSearchParams();
   if (page) { p.set('page', page); p.set('page_size', pageSize); }
@@ -1181,10 +1616,70 @@ function buildFilterQuery(page) {
   return p.toString();
 }
 
+function renderAnomalyAlerts(alerts) {
+  const card = document.getElementById('anomalyCard');
+  const list = document.getElementById('anomalyList');
+  const badge = document.getElementById('anomalyCountBadge');
+  if (!alerts || !alerts.length) {
+    card.style.display = 'none';
+    list.innerHTML = '';
+    return;
+  }
+  badge.textContent = `${alerts.length} 名异常用户`;
+  list.innerHTML = alerts.map(a => {
+    const uid = Number(a.user_id) || 0;
+    const isHigh = a.severity === 'high';
+    const reasonsHtml = (a.reasons || []).map(r => `<span class="pill ${isHigh ? 'pill-danger' : 'pill-warn'}">${esc(r)}</span>`).join('');
+    return `<div class="anomaly-item">
+      <div class="anomaly-left">
+        <span class="pill ${isHigh ? 'pill-danger' : 'pill-warn'}">${isHigh ? '高危' : '关注'}</span>
+        <strong class="clickable" data-filter-uid="${uid}">${esc(a.user_email || ('UID #' + uid))}</strong>
+        <span class="muted mono" style="font-size:11.5px;">#${uid}</span>
+        ${reasonsHtml}
+      </div>
+      <button type="button" class="btn btn-outline btn-xs" data-drill-uid="${uid}">下钻排查</button>
+    </div>`;
+  }).join('');
+  card.style.display = 'block';
+}
+
+function renderTopHosts(th) {
+  const maxHostHits = th.reduce((m, h) => Math.max(m, Number(h.total_hits || 0)), 1);
+  document.getElementById('topHostsList').innerHTML = th.length
+    ? th.map((h, i) => {
+        const total = Number(h.total_hits) || 0;
+        const pct = Math.max(4, Math.round((total / maxHostHits) * 100));
+        const isFlagged = !!Number(h.is_flagged);
+        const hasBlocked = !!Number(h.has_blocked);
+        const alreadyInRules = isHostBlocked(h.target_host);
+        const barCls = isFlagged ? '' : (hasBlocked ? ' is-blocked' : '');
+        const actionBtn = alreadyInRules
+          ? `<button type="button" class="pill pill-warn pill-btn" data-open-rules="1" title="已加入主动拦截规则，点击管理">已封禁</button>`
+          : `<button type="button" class="btn btn-danger-outline btn-xs" data-block-host="${esc(h.target_host)}" title="一键下发节点主动拦截">封禁</button>`;
+        return `<div class="rank-item ${isFlagged ? 'is-flagged' : ''}">
+          <div class="rank-main">
+            <span class="rank-idx num">${i + 1}</span>
+            <span class="clickable mono truncate" style="font-size:12.5px;" data-filter-host="${esc(h.target_host)}">${esc(h.target_host)}</span>
+            <button type="button" class="copy-btn" data-copy="${esc(h.target_host)}" title="复制域名">${COPY_ICON_SVG}</button>
+            ${isFlagged ? '<span class="pill pill-danger">违规</span>' : ''}
+            ${hasBlocked && !alreadyInRules ? '<span class="pill pill-warn">曾拦截</span>' : ''}
+          </div>
+          <div class="rank-meta num">
+            <span>${fmtNum(h.user_count)} 人</span>
+            <strong>${fmtNum(total)} 次</strong>
+            ${actionBtn}
+          </div>
+          <div class="rank-bar-track"><div class="rank-bar-fill${barCls}" style="width:${pct}%;"></div></div>
+        </div>`;
+      }).join('')
+    : '<div class="empty-state">周期内暂无访问域名记录</div>';
+}
+
 async function loadStats(forceFresh = false) {
   const qs = `?hours=${curHours}${forceFresh ? '&nocache=1' : ''}`;
   const res = await apiGet('/stats' + qs);
   const d = res.data || {};
+  lastStatsData = d;
   const s = d.summary || {};
 
   const rows = Number(s.total_rows || 0);
@@ -1201,34 +1696,34 @@ async function loadStats(forceFresh = false) {
   document.getElementById('kpiFlagged').textContent = fmtNum(flagged);
   document.getElementById('kpiBlocked').textContent = fmtNum(blocked);
 
+  const flaggedPct = rows > 0 ? Math.min(100, (flagged / rows) * 100) : 0;
+  const blockedPct = rows > 0 ? Math.min(100, (blocked / rows) * 100) : 0;
   document.getElementById('kpiFlaggedCard').classList.toggle('is-danger', flagged > 0);
   document.getElementById('kpiBlockedCard').classList.toggle('is-warn', blocked > 0);
-  document.getElementById('kpiFlaggedSub').textContent = rows > 0 ? `占聚合记录 ${((flagged / rows) * 100).toFixed(1)}%` : '命中 violation_rules 的记录';
-  document.getElementById('kpiBlockedSub').textContent = rows > 0 ? `占聚合记录 ${((blocked / rows) * 100).toFixed(1)}%` : 'Xray 路由 action=block 阻断';
+  document.getElementById('kpiFlaggedSub').textContent = rows > 0 ? `占聚合记录 ${flaggedPct.toFixed(1)}% · 点击筛选` : '命中 violation_rules 的记录';
+  document.getElementById('kpiBlockedSub').textContent = rows > 0 ? `占聚合记录 ${blockedPct.toFixed(1)}% · 点击筛选` : 'Xray 路由 action=block 阻断';
+  document.getElementById('kpiFlaggedBar').style.width = `${flagged > 0 ? Math.max(4, flaggedPct) : 0}%`;
+  document.getElementById('kpiBlockedBar').style.width = `${blocked > 0 ? Math.max(4, blockedPct) : 0}%`;
 
-  const brBadge = document.getElementById('blockRulesBadge');
-  if (blockRuleCount > 0) {
-    brBadge.textContent = `${fmtNum(blockRuleCount)} 条主动拦截规则生效中`;
-    brBadge.style.display = 'inline-flex';
-  } else {
-    brBadge.style.display = 'none';
-  }
+  updateBlockRulesBadge(blockRuleCount);
+  renderAnomalyAlerts(d.anomaly_alerts || []);
 
   const bucketSec = Number(d.bucket_seconds || 3600);
   const granLabel = bucketSec <= 900 ? '每 15 分钟' : (bucketSec <= 3600 ? '每小时' : '每 6 小时');
-  document.getElementById('chartSubtitle').textContent = `${granLabel}分桶聚合 · 共 ${(d.timeline || []).length} 个时间片`;
+  document.getElementById('chartSubtitle').textContent = `${granLabel}分桶聚合 · 共 ${(d.timeline || []).length} 个时间片（点击右侧图例可开关指标）`;
   renderTrendChart(d.timeline || []);
 
   // Top 违规用户
   const fu = d.top_flagged_users || [];
   const maxFlaggedRec = fu.reduce((m, u) => Math.max(m, Number(u.flagged_records || 0)), 1);
   document.getElementById('topFlaggedList').innerHTML = fu.length
-    ? fu.map(u => {
+    ? fu.map((u, i) => {
         const uid = Number(u.user_id) || 0;
         const recs = Number(u.flagged_records) || 0;
         const pct = Math.max(4, Math.round((recs / maxFlaggedRec) * 100));
         return `<div class="rank-item is-flagged">
           <div class="rank-main">
+            <span class="rank-idx num">${i + 1}</span>
             <span class="clickable truncate" data-filter-uid="${uid}">${esc(u.user_email || ('UID #' + uid))}</span>
             <span class="muted mono" style="font-size:11px;">#${uid}</span>
           </div>
@@ -1241,45 +1736,37 @@ async function loadStats(forceFresh = false) {
       }).join('')
     : '<div class="empty-state">周期内暂无违规命中用户</div>';
 
-  // Top 访问域名
-  const th = d.top_hosts || [];
-  const maxHostHits = th.reduce((m, h) => Math.max(m, Number(h.total_hits || 0)), 1);
-  document.getElementById('topHostsList').innerHTML = th.length
-    ? th.map(h => {
-        const total = Number(h.total_hits) || 0;
-        const pct = Math.max(4, Math.round((total / maxHostHits) * 100));
-        const isFlagged = !!Number(h.is_flagged);
-        const hasBlocked = !!Number(h.has_blocked);
-        const barCls = isFlagged ? '' : (hasBlocked ? ' is-blocked' : '');
-        return `<div class="rank-item ${isFlagged ? 'is-flagged' : ''}">
-          <div class="rank-main">
-            <span class="clickable mono truncate" style="font-size:12.5px;" data-filter-host="${esc(h.target_host)}">${esc(h.target_host)}</span>
-            ${isFlagged ? '<span class="pill pill-danger">违规</span>' : ''}
-            ${hasBlocked ? '<span class="pill pill-warn">已拦截</span>' : ''}
-          </div>
-          <div class="rank-meta num">
-            <span>${fmtNum(h.user_count)} 人</span>
-            <strong>${fmtNum(total)} 次</strong>
-          </div>
-          <div class="rank-bar-track"><div class="rank-bar-fill${barCls}" style="width:${pct}%;"></div></div>
-        </div>`;
-      }).join('')
-    : '<div class="empty-state">周期内暂无访问域名记录</div>';
+  renderTopHosts(d.top_hosts || []);
 }
 
-async function searchLogs(page) {
-  curPage = Math.max(1, page || 1);
-  const res = await apiGet('/logs?' + buildFilterQuery(curPage));
-  const list = res.data || [];
-  const total = Number(res.total || 0);
-  const maxPage = Math.max(1, Math.ceil(total / pageSize));
+function renderLogsSkeleton() {
+  const rows = [];
+  for (let i = 0; i < 6; i++) {
+    rows.push(`<tr>
+      <td><div class="skel" style="width:128px;"></div></td>
+      <td><div class="skel" style="width:140px;"></div></td>
+      <td><div class="skel" style="width:72px;"></div></td>
+      <td><div class="skel" style="width:96px;"></div></td>
+      <td><div class="skel" style="width:170px;"></div></td>
+      <td><div class="skel" style="width:86px;"></div></td>
+      <td><div class="skel" style="width:36px;"></div></td>
+      <td><div class="skel" style="width:68px;"></div></td>
+      <td><div class="skel" style="width:48px; margin-left:auto;"></div></td>
+    </tr>`);
+  }
+  document.getElementById('logsBody').innerHTML = rows.join('');
+}
 
-  document.getElementById('totalBadge').textContent = `${fmtNum(total)} 条`;
+function renderLogsRows(list) {
   document.getElementById('logsBody').innerHTML = list.length
     ? list.map(r => {
         const uid = Number(r.user_id) || 0;
         const isBlock = r.action === 'block';
         const isFlag = !!r.is_flagged;
+        const alreadyInRules = isHostBlocked(r.target_host);
+        const disposeBtn = alreadyInRules
+          ? `<button type="button" class="pill pill-warn pill-btn" data-open-rules="1" title="已在主动拦截列表">已封禁</button>`
+          : `<button type="button" class="btn btn-danger-outline btn-xs" data-block-host="${esc(r.target_host)}" title="将该域名加入节点主动拦截">封禁</button>`;
         return `<tr class="${isFlag ? 'row-flagged' : ''}">
           <td class="mono num" style="white-space:nowrap; font-size:12px;">${fmtTime(r.last_seen_at || r.created_at)}</td>
           <td>
@@ -1287,9 +1774,13 @@ async function searchLogs(page) {
             <span class="muted mono" style="font-size:11px; margin-left:4px;">#${uid}</span>
           </td>
           <td style="white-space:nowrap;">${esc(r.node_name || ('Node #' + r.node_id))}</td>
-          <td class="mono" style="font-size:12px;">${esc(r.src_ip || '-')}</td>
+          <td class="mono" style="font-size:12px; white-space:nowrap;">
+            <span>${esc(r.src_ip || '-')}</span>
+            ${r.src_ip ? `<button type="button" class="copy-btn" data-copy="${esc(r.src_ip)}" title="复制源 IP">${COPY_ICON_SVG}</button>` : ''}
+          </td>
           <td class="mono" style="font-size:12px;">
             <span class="clickable" data-filter-host="${esc(r.target_host)}">${esc(r.target_host)}</span><span class="muted">:${Number(r.target_port) || 0}</span>
+            <button type="button" class="copy-btn" data-copy="${esc(r.target_host)}" title="复制目标域名">${COPY_ICON_SVG}</button>
           </td>
           <td>
             <span class="pill ${isBlock ? 'pill-warn' : 'pill-ok'}">${esc(String(r.network || 'tcp').toUpperCase())} · ${esc(r.action || 'direct')}</span>
@@ -1300,19 +1791,48 @@ async function searchLogs(page) {
               ? `<span class="pill pill-danger">违规: ${esc(r.matched_rule)}</span>`
               : (isBlock ? '<span class="pill pill-warn">路由阻断</span>' : '<span class="muted" style="font-size:12px;">正常</span>')}
           </td>
+          <td style="text-align:right; white-space:nowrap;">${disposeBtn}</td>
         </tr>`;
       }).join('')
-    : '<tr><td colspan="8" class="empty-state">没有匹配的访问记录</td></tr>';
+    : '<tr><td colspan="9" class="empty-state">没有匹配的访问记录</td></tr>';
+}
 
-  document.getElementById('pagerInfo').textContent = `第 ${curPage} / ${maxPage} 页 · 共 ${fmtNum(total)} 条`;
-  document.getElementById('btnPrev').disabled = curPage <= 1;
-  document.getElementById('btnNext').disabled = curPage >= maxPage;
+async function searchLogs(page) {
+  curPage = Math.max(1, page || 1);
+  syncTriageUI();
+  renderActiveFilterChips();
 
-  const badge = document.getElementById('lastUpdatedBadge');
-  const now = new Date();
-  const pad = n => String(n).padStart(2, '0');
-  badge.textContent = `更新于 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-  badge.style.display = 'inline-flex';
+  if (logsAbortCtrl) {
+    try { logsAbortCtrl.abort(); } catch {}
+  }
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  logsAbortCtrl = ctrl;
+  if (!lastLogsData.length) renderLogsSkeleton();
+
+  try {
+    const res = await apiGet('/logs?' + buildFilterQuery(curPage), ctrl ? { signal: ctrl.signal } : {});
+    if (ctrl && ctrl.signal.aborted) return;
+    const list = res.data || [];
+    lastLogsData = list;
+    const total = Number(res.total || 0);
+    const maxPage = Math.max(1, Math.ceil(total / pageSize));
+
+    document.getElementById('totalBadge').textContent = `${fmtNum(total)} 条`;
+    renderLogsRows(list);
+
+    document.getElementById('pagerInfo').textContent = `第 ${curPage} / ${maxPage} 页 · 共 ${fmtNum(total)} 条`;
+    document.getElementById('btnPrev').disabled = curPage <= 1;
+    document.getElementById('btnNext').disabled = curPage >= maxPage;
+
+    const badge = document.getElementById('lastUpdatedBadge');
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    badge.textContent = `更新于 ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    badge.style.display = 'inline-flex';
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    throw e;
+  }
 }
 
 /* ---------------- 交互与事件绑定 ---------------- */
@@ -1322,7 +1842,7 @@ function setAutoRefresh(on) {
   const lbl = document.getElementById('autoLabel');
   if (on) {
     dot.className = 'dot dot-live';
-    lbl.textContent = '30s 自动刷新';
+    lbl.textContent = '30s 刷新中';
     autoTimer = setInterval(() => { refreshAll(false).catch(() => {}); }, 30000);
   } else {
     dot.className = 'dot dot-off';
@@ -1335,15 +1855,24 @@ function stopAutoRefresh() {
 }
 
 async function refreshAll(forceFresh = false) {
-  await Promise.all([loadStats(forceFresh), searchLogs(curPage)]);
+  await Promise.all([loadStats(forceFresh), loadBlockRules(), searchLogs(curPage)]);
+}
+
+function applyTriage(mode) {
+  const fAct = document.getElementById('fAction');
+  const fFlg = document.getElementById('fFlagged');
+  if (mode === 'all') { fAct.value = ''; fFlg.checked = false; }
+  else if (mode === 'flagged') { fAct.value = ''; fFlg.checked = true; }
+  else if (mode === 'block') { fAct.value = 'block'; fFlg.checked = false; }
+  else if (mode === 'direct') { fAct.value = 'direct'; fFlg.checked = false; }
+  searchLogs(1).catch(e => { if (e.message !== 'unauthorized') toast('查询失败: ' + e.message, 'err'); });
 }
 
 function resetFilters() {
   for (const id of ['fEmail', 'fUid', 'fNode', 'fHost', 'fFrom', 'fTo']) document.getElementById(id).value = '';
   document.getElementById('fAction').value = '';
   document.getElementById('fFlagged').checked = false;
-  document.getElementById('fFlaggedLabel').classList.remove('checked');
-  searchLogs(1);
+  searchLogs(1).catch(e => { if (e.message !== 'unauthorized') toast('查询失败: ' + e.message, 'err'); });
 }
 
 async function exportCSV() {
@@ -1369,13 +1898,7 @@ async function executePurge() {
   const btn = document.getElementById('btnConfirmPurge');
   btn.disabled = true;
   try {
-    const res = await fetchWithAuth(API_BASE + '/purge', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ older_than_days: n })
-    });
-    if (!res.ok) { toast('清理失败: HTTP ' + res.status, 'err'); return; }
-    const data = await res.json();
+    const data = await apiPost('/purge', { older_than_days: n });
     document.getElementById('purgeModal').classList.remove('open');
     toast(`已清理 ${fmtNum(data?.data?.deleted ?? 0)} 条过期审计记录`);
     await refreshAll(true);
@@ -1386,24 +1909,118 @@ async function executePurge() {
   }
 }
 
+function openRulesModal() {
+  document.getElementById('rulesModal').classList.add('open');
+  loadBlockRules().catch(e => { if (e.message !== 'unauthorized') toast('加载拦截规则失败: ' + e.message, 'err'); });
+}
+
 // 统一事件委托：杜绝内联 onclick 拼接动态值引发存储型 XSS
 document.addEventListener('click', (e) => {
+  const copyEl = e.target.closest('[data-copy]');
+  if (copyEl) {
+    e.stopPropagation();
+    copyText(copyEl.getAttribute('data-copy'));
+    return;
+  }
+
+  const blockEl = e.target.closest('[data-block-host]');
+  if (blockEl) {
+    e.stopPropagation();
+    openBlockModal(blockEl.getAttribute('data-block-host'));
+    return;
+  }
+
+  const openRulesEl = e.target.closest('[data-open-rules]');
+  if (openRulesEl) {
+    e.stopPropagation();
+    openRulesModal();
+    return;
+  }
+
+  const removeRuleEl = e.target.closest('[data-remove-rule]');
+  if (removeRuleEl) {
+    const rule = removeRuleEl.getAttribute('data-remove-rule');
+    removeRuleEl.disabled = true;
+    submitBlockRule('remove', rule)
+      .then(() => loadStats(true))
+      .catch(err => { if (err.message !== 'unauthorized') toast('移除规则失败: ' + err.message, 'err'); })
+      .finally(() => { removeRuleEl.disabled = false; });
+    return;
+  }
+
+  const closeModalEl = e.target.closest('[data-close-modal]');
+  if (closeModalEl) {
+    const m = document.getElementById(closeModalEl.getAttribute('data-close-modal'));
+    if (m) m.classList.remove('open');
+    return;
+  }
+
+  const drillEl = e.target.closest('[data-drill-uid]');
+  if (drillEl) {
+    document.getElementById('fUid').value = drillEl.getAttribute('data-drill-uid');
+    searchLogs(1).catch(() => {});
+    document.getElementById('logsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+
   const filterEl = e.target.closest('[data-filter-uid], [data-filter-host]');
   if (filterEl) {
     if (filterEl.hasAttribute('data-filter-uid')) {
       document.getElementById('fUid').value = filterEl.getAttribute('data-filter-uid');
-      searchLogs(1);
+      searchLogs(1).catch(() => {});
     } else if (filterEl.hasAttribute('data-filter-host')) {
       document.getElementById('fHost').value = filterEl.getAttribute('data-filter-host');
-      searchLogs(1);
+      searchLogs(1).catch(() => {});
     }
     return;
   }
+
+  const clearChipEl = e.target.closest('[data-clear-filter]');
+  if (clearChipEl) {
+    const key = clearChipEl.getAttribute('data-clear-filter');
+    if (key === 'timeRange') {
+      document.getElementById('fFrom').value = '';
+      document.getElementById('fTo').value = '';
+    } else if (key === 'fFlagged') {
+      document.getElementById('fFlagged').checked = false;
+    } else {
+      const inp = document.getElementById(key);
+      if (inp) inp.value = '';
+    }
+    searchLogs(1).catch(() => {});
+    return;
+  }
+
+  if (e.target.closest('#btnClearChips')) {
+    resetFilters();
+    return;
+  }
+
+  const triageBtn = e.target.closest('[data-triage], [data-triage-quick]');
+  if (triageBtn) {
+    const mode = triageBtn.getAttribute('data-triage') || triageBtn.getAttribute('data-triage-quick');
+    applyTriage(mode);
+    if (triageBtn.hasAttribute('data-triage-quick')) {
+      document.getElementById('logsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    return;
+  }
+
+  const legendBtn = e.target.closest('#chartLegend button[data-series]');
+  if (legendBtn) {
+    const key = legendBtn.getAttribute('data-series');
+    chartSeriesVisible[key] = !chartSeriesVisible[key];
+    legendBtn.classList.toggle('is-off', !chartSeriesVisible[key]);
+    if (lastTimeline.length) renderTrendChart(lastTimeline);
+    return;
+  }
+
   const presetEl = e.target.closest('[data-purge-preset]');
   if (presetEl) {
     document.getElementById('purgeDaysInput').value = presetEl.getAttribute('data-purge-preset');
     return;
   }
+
   const hourBtn = e.target.closest('#hoursSeg button[data-hours]');
   if (hourBtn) {
     curHours = Number(hourBtn.getAttribute('data-hours')) || 24;
@@ -1411,6 +2028,13 @@ document.addEventListener('click', (e) => {
     loadStats(false).catch(err => { if (err.message !== 'unauthorized') toast('加载统计失败: ' + err.message, 'err'); });
   }
 });
+
+// 弹窗遮罩点击关闭
+for (const id of ['purgeModal', 'blockModal', 'rulesModal']) {
+  document.getElementById(id).addEventListener('click', (e) => {
+    if (e.target.id === id) e.currentTarget.classList.remove('open');
+  });
+}
 
 document.getElementById('btnSaveToken').addEventListener('click', saveToken);
 document.getElementById('btnRetryAuto').addEventListener('click', retryAutoDetect);
@@ -1423,45 +2047,117 @@ document.getElementById('btnRefresh').addEventListener('click', () => {
 document.getElementById('btnAutoRefresh').addEventListener('click', () => setAutoRefresh(!autoTimer));
 document.getElementById('btnExport').addEventListener('click', exportCSV);
 document.getElementById('btnOpenPurge').addEventListener('click', () => document.getElementById('purgeModal').classList.add('open'));
-document.getElementById('btnCancelPurge').addEventListener('click', () => document.getElementById('purgeModal').classList.remove('open'));
-document.getElementById('purgeModal').addEventListener('click', (e) => { if (e.target.id === 'purgeModal') e.currentTarget.classList.remove('open'); });
 document.getElementById('btnConfirmPurge').addEventListener('click', executePurge);
+document.getElementById('btnOpenRules').addEventListener('click', openRulesModal);
+document.getElementById('blockRulesBadge').addEventListener('click', openRulesModal);
 
-document.getElementById('btnSearch').addEventListener('click', () => searchLogs(1));
+document.getElementById('btnToggleAnomaly').addEventListener('click', (e) => {
+  const body = document.getElementById('anomalyBody');
+  const hidden = body.style.display === 'none';
+  body.style.display = hidden ? 'block' : 'none';
+  e.currentTarget.textContent = hidden ? '收起' : '展开';
+});
+
+document.getElementById('btnConfirmBlock').addEventListener('click', async () => {
+  if (!pendingBlockHost) return;
+  const scope = document.querySelector('input[name="blockScope"]:checked')?.value || 'domain';
+  const rule = isIPLiteral(pendingBlockHost)
+    ? pendingBlockHost
+    : (scope === 'full' ? `full:${pendingBlockHost}` : `domain:${pendingBlockHost}`);
+  const btn = document.getElementById('btnConfirmBlock');
+  btn.disabled = true;
+  try {
+    await submitBlockRule('add', rule);
+    document.getElementById('blockModal').classList.remove('open');
+    await loadStats(true);
+  } catch (e) {
+    if (e.message !== 'unauthorized') toast('下发封禁失败: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+async function handleAddRuleFromModal() {
+  const inp = document.getElementById('newRuleInput');
+  const rule = inp.value.trim();
+  if (!rule) return;
+  const btn = document.getElementById('btnAddRule');
+  btn.disabled = true;
+  try {
+    await submitBlockRule('add', rule);
+    inp.value = '';
+    await loadStats(true);
+  } catch (e) {
+    if (e.message !== 'unauthorized') toast('添加规则失败: ' + e.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+}
+document.getElementById('btnAddRule').addEventListener('click', handleAddRuleFromModal);
+document.getElementById('newRuleInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAddRuleFromModal(); });
+
+document.getElementById('btnSearch').addEventListener('click', () => searchLogs(1).catch(() => {}));
 document.getElementById('btnReset').addEventListener('click', resetFilters);
-document.getElementById('btnPrev').addEventListener('click', () => searchLogs(curPage - 1));
-document.getElementById('btnNext').addEventListener('click', () => searchLogs(curPage + 1));
+document.getElementById('btnPrev').addEventListener('click', () => searchLogs(curPage - 1).catch(() => {}));
+document.getElementById('btnNext').addEventListener('click', () => searchLogs(curPage + 1).catch(() => {}));
 document.getElementById('pageSizeSel').addEventListener('change', (e) => {
   pageSize = Number(e.target.value) || 50;
-  searchLogs(1);
+  searchLogs(1).catch(() => {});
 });
-document.getElementById('fFlagged').addEventListener('change', (e) => {
-  document.getElementById('fFlaggedLabel').classList.toggle('checked', e.target.checked);
-  searchLogs(1);
-});
+document.getElementById('fAction').addEventListener('change', () => searchLogs(1).catch(() => {}));
+document.getElementById('fFlagged').addEventListener('change', () => searchLogs(1).catch(() => {}));
 document.getElementById('btnQuick1h').addEventListener('click', () => {
   const now = new Date();
   document.getElementById('fFrom').value = toDatetimeLocalValue(new Date(now.getTime() - 3600 * 1000));
   document.getElementById('fTo').value = toDatetimeLocalValue(now);
-  searchLogs(1);
+  searchLogs(1).catch(() => {});
 });
 document.getElementById('btnQuickToday').addEventListener('click', () => {
   const now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
   document.getElementById('fFrom').value = toDatetimeLocalValue(start);
   document.getElementById('fTo').value = toDatetimeLocalValue(now);
-  searchLogs(1);
+  searchLogs(1).catch(() => {});
 });
 
 for (const id of ['fEmail', 'fUid', 'fNode', 'fHost']) {
-  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') searchLogs(1); });
+  document.getElementById(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') searchLogs(1).catch(() => {}); });
 }
 
-let resizeTimer = null;
-window.addEventListener('resize', () => {
-  clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(() => { if (lastTimeline.length) renderTrendChart(lastTimeline); }, 120);
+// 全局键盘快捷键：/ 搜域名，r 刷新，Esc 关闭弹窗
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    closeAllModals();
+    return;
+  }
+  const tag = (e.target && e.target.tagName || '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (document.getElementById('app').style.display === 'none') return;
+  if (e.key === '/') {
+    e.preventDefault();
+    const fHost = document.getElementById('fHost');
+    if (fHost) { fHost.focus(); fHost.select(); }
+  } else if (e.key === 'r' || e.key === 'R') {
+    e.preventDefault();
+    refreshAll(true).then(() => toast('已刷新最新数据')).catch(() => {});
+  }
 });
+
+// 图表自适应缩放（优先 ResizeObserver，回退 window.resize）
+let resizeTimer = null;
+const chartContainerEl = document.getElementById('chartContainer');
+if (typeof ResizeObserver !== 'undefined' && chartContainerEl) {
+  const ro = new ResizeObserver(() => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (lastTimeline.length) renderTrendChart(lastTimeline); }, 80);
+  });
+  ro.observe(chartContainerEl);
+} else {
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (lastTimeline.length) renderTrendChart(lastTimeline); }, 120);
+  });
+}
 
 async function boot() {
   applyThemeUI();
@@ -1475,7 +2171,7 @@ async function boot() {
     // 未确认有效凭据前先串行探测一次 stats，避免并行触发重复的 401/403 候选回退
     if (!credentialVerified) {
       await loadStats(false);
-      await searchLogs(curPage);
+      await Promise.all([loadBlockRules(), searchLogs(curPage)]);
     } else {
       await refreshAll(false);
     }

@@ -17,10 +17,13 @@ var ErrDeviceLimit = errors.New("usergate: device limit exceeded")
 // ErrConnLimit 表示单用户活跃并发连接数超限（防 BT/多线程下载器耗尽端口与 FD）。
 var ErrConnLimit = errors.New("usergate: per-user concurrent connection limit exceeded")
 
+// ErrNodeConnLimit 表示整节点活跃并发连接总数超限（防多用户并发突刺打爆宿主机端口/FD）。
+var ErrNodeConnLimit = errors.New("usergate: per-node concurrent connection limit exceeded")
+
 // ErrUnknownUser 表示用户已从面板删除但内核里还在（热更新窗口期）。
 var ErrUnknownUser = errors.New("usergate: user not found")
 
-// Options 控制设备数统计、防激增与单用户并发连接限制行为。零值项自动取安全默认值。
+// Options 控制设备数统计、防激增与并发连接限制行为。零值项自动取安全默认值。
 type Options struct {
 	// IPv6PrefixLen 将 IPv6 源地址按前缀聚合为同一设备（默认 64，解决 RFC 8981 隐私地址轮换导致的设备数激增）。
 	// 设为 128 则按单地址精确计数。
@@ -38,6 +41,8 @@ type Options struct {
 	SweepInterval time.Duration
 	// MaxConnsPerUser 单用户在本节点允许的最大活跃并发连接数（0 = 不限）。
 	MaxConnsPerUser int
+	// MaxConnsPerNode 单节点允许的最大活跃并发连接总数（0 = 不限）。
+	MaxConnsPerNode int
 	// Now 可注入时钟（测试用）；nil 时使用 time.Now。
 	Now func() time.Time
 }
@@ -128,7 +133,9 @@ type Gate struct {
 
 	mu              sync.Mutex
 	maxConnsPerUser int
+	maxConnsPerNode int
 	nodes           map[string]*nodeLimits // tag -> 节点级限制
+	nodeConns       map[string]int         // tag -> 当前节点活跃并发连接总数（O(1) 判定）
 	users           map[string]*userState  // tag>email -> 状态
 	byUID           map[string]string      // tag>uid -> tag>email 索引（供跨节点 sync.devices 快速查找）
 	seenAt          map[string]time.Time   // tag>email -> 最近一次 Admit
@@ -152,6 +159,7 @@ type ipState struct {
 }
 
 type userState struct {
+	tag     string
 	uid     int
 	email   string
 	limit   Limits
@@ -178,10 +186,16 @@ func NewWithOptions(opts Options) *Gate {
 	if maxConns < 0 {
 		maxConns = 0
 	}
+	maxNodeConns := o.MaxConnsPerNode
+	if maxNodeConns < 0 {
+		maxNodeConns = 0
+	}
 	g := &Gate{
 		opts:            o,
 		maxConnsPerUser: maxConns,
+		maxConnsPerNode: maxNodeConns,
 		nodes:           make(map[string]*nodeLimits),
+		nodeConns:       make(map[string]int),
 		users:           make(map[string]*userState),
 		byUID:           make(map[string]string),
 		seenAt:          make(map[string]time.Time),
@@ -199,6 +213,25 @@ func (g *Gate) SetMaxConnsPerUser(n int) {
 	g.mu.Lock()
 	g.maxConnsPerUser = n
 	g.mu.Unlock()
+}
+
+// SetMaxConnsPerNode 热更新单节点最大活跃并发连接总数（0 = 不限），支持 SIGHUP 不中断调整。
+func (g *Gate) SetMaxConnsPerNode(n int) {
+	if n < 0 {
+		n = 0
+	}
+	g.mu.Lock()
+	g.maxConnsPerNode = n
+	g.mu.Unlock()
+}
+
+func (g *Gate) addNodeConnsLocked(tag string, delta int) {
+	next := g.nodeConns[tag] + delta
+	if next <= 0 {
+		delete(g.nodeConns, tag)
+		return
+	}
+	g.nodeConns[tag] = next
 }
 
 // OnReject 注册拒绝回调。只应设置一次（main 启动时），不做并发保护。
@@ -255,16 +288,24 @@ func (g *Gate) LoadUsers(tag string, users []User) {
 			delete(g.byUID, k)
 		}
 	}
+	totalConns := 0
 	for _, u := range users {
 		k := key(tag, u.Email)
 		if old, ok := existing[k]; ok && old.uid == u.UID {
+			old.tag = tag
 			old.limit.SpeedLimit = u.SpeedLimit
 			old.limit.DeviceLimit = u.DeviceLimit
 			g.users[k] = old
+			totalConns += old.activeConnsLocked()
 		} else {
-			g.users[k] = newUserState(u)
+			g.users[k] = newUserState(tag, u)
 		}
 		g.byUID[uidKey(tag, u.UID)] = k
+	}
+	if totalConns > 0 {
+		g.nodeConns[tag] = totalConns
+	} else {
+		delete(g.nodeConns, tag)
 	}
 	g.mu.Unlock()
 }
@@ -274,6 +315,7 @@ func (g *Gate) RemoveNode(tag string) {
 	var emails []string
 	g.mu.Lock()
 	delete(g.nodes, tag)
+	delete(g.nodeConns, tag)
 	prefix := tag + ">"
 	for k, st := range g.users {
 		if strings.HasPrefix(k, prefix) {
@@ -312,6 +354,9 @@ func (g *Gate) UpdateUser(tag string, added, deleted []User, modified []User) {
 	now := g.opts.Now()
 	for _, u := range deleted {
 		k := key(tag, u.Email)
+		if st, ok := g.users[k]; ok {
+			g.addNodeConnsLocked(tag, -st.activeConnsLocked())
+		}
 		delete(g.users, k)
 		delete(g.seenAt, k)
 		delete(g.byUID, uidKey(tag, u.UID))
@@ -330,7 +375,7 @@ func (g *Gate) UpdateUser(tag string, added, deleted []User, modified []User) {
 			}
 			continue
 		}
-		st := newUserState(u)
+		st := newUserState(tag, u)
 		g.users[k] = st
 		g.byUID[uidKey(tag, u.UID)] = k
 		if g.onRateChange != nil {
@@ -339,7 +384,7 @@ func (g *Gate) UpdateUser(tag string, added, deleted []User, modified []User) {
 	}
 	for _, u := range added {
 		k := key(tag, u.Email)
-		st := newUserState(u)
+		st := newUserState(tag, u)
 		g.users[k] = st
 		g.byUID[uidKey(tag, u.UID)] = k
 	}
@@ -406,7 +451,7 @@ func (g *Gate) SyncRemoteDevices(tag string, byUser map[int][]string) {
 	}
 }
 
-// Admit 是数据面热路径：做 IP 规范化、单用户并发连接数限流、活跃连接/宽限期设备数判定与空闲旧 IP LRU 驱逐。
+// Admit 是数据面热路径：做 IP 规范化、节点总并发/单用户并发连接数限流、活跃连接/宽限期设备数判定与空闲旧 IP LRU 驱逐。
 func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	ip := NormalizeIP(rawIP, g.opts.IPv6PrefixLen)
 
@@ -420,6 +465,10 @@ func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	}
 	now := g.opts.Now()
 	g.seenAt[k] = now
+
+	if g.maxConnsPerNode > 0 && g.nodeConns[tag] >= g.maxConnsPerNode {
+		return g.rejectHeld(ErrNodeConnLimit)
+	}
 
 	if g.maxConnsPerUser > 0 && st.activeConnsLocked() >= g.maxConnsPerUser {
 		g.pruneUserLocked(st, now)
@@ -467,7 +516,7 @@ func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	return nil
 }
 
-// TrackConn 在连接真正进入数据面（usergate.Limit）时递增该 IP 的活跃连接数。
+// TrackConn 在连接真正进入数据面（usergate.Limit）时递增该 IP 与所属节点的活跃连接数。
 // 与 Release 严格 1:1 配对（由 usergate.connFlag.once 保证）。
 func (g *Gate) TrackConn(tag, email, rawIP string) {
 	ip := NormalizeIP(rawIP, g.opts.IPv6PrefixLen)
@@ -484,9 +533,10 @@ func (g *Gate) TrackConn(tag, email, rawIP string) {
 	now := g.opts.Now()
 	is := g.touchIPLocked(st, ip, now)
 	is.activeConns++
+	g.addNodeConnsLocked(tag, 1)
 }
 
-// Release 在连接关闭（EOF/错误）时递减该 IP 的活跃连接数；归零后进入短宽限期 IdleGrace。
+// Release 在连接关闭（EOF/错误）时递减该 IP 与所属节点的活跃连接数；归零后进入短宽限期 IdleGrace。
 func (g *Gate) Release(tag, email, rawIP string) {
 	ip := NormalizeIP(rawIP, g.opts.IPv6PrefixLen)
 	if ip == "" {
@@ -506,6 +556,7 @@ func (g *Gate) Release(tag, email, rawIP string) {
 	now := g.opts.Now()
 	if is.activeConns > 0 {
 		is.activeConns--
+		g.addNodeConnsLocked(tag, -1)
 	}
 	is.lastSeen = now
 	if is.activeConns == 0 {
@@ -581,6 +632,7 @@ func (g *Gate) pruneUserLocked(st *userState, now time.Time) {
 	for ip, is := range st.ips {
 		if is.activeConns > 0 {
 			if now.Sub(is.lastSeen) > g.opts.ActiveMaxStale {
+				g.addNodeConnsLocked(st.tag, -is.activeConns)
 				delete(st.ips, ip)
 				st.cleared[ip] = now
 			}
@@ -634,8 +686,9 @@ func (g *Gate) evictOldestIdleLocked(st *userState, now time.Time) bool {
 	return true
 }
 
-func newUserState(u User) *userState {
+func newUserState(tag string, u User) *userState {
 	return &userState{
+		tag:   tag,
 		uid:   u.UID,
 		email: u.Email,
 		limit: Limits{
