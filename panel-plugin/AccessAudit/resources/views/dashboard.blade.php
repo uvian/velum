@@ -460,17 +460,23 @@
       <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
     </div>
     <h2>管理员鉴权</h2>
-    <p class="muted" style="margin:0 0 16px; font-size:13px;">
-      看板自动复用同域 Xboard 管理后台的 Sanctum Token（<code>XBOARD_ACCESS_TOKEN</code>）。若尚未登录，请先打开 Xboard 后台登录，或手动粘贴管理员 Bearer Token：
+    <p class="muted" style="margin:0 0 10px; font-size:13px;">
+      看板优先复用同域 Xboard 管理后台的实时 Sanctum Token（<code>XBOARD_ACCESS_TOKEN</code>），遇 401/403 会自动清理失效旧凭据并依次尝试候选键。若尚未登录，请先打开 Xboard 后台登录，或手动粘贴管理员 Bearer Token：
+    </p>
+    <p class="muted" style="margin:0 0 14px; font-size:12px;">
+      提示：使用 Firefox 容器扩展时，请在与 Xboard 管理后台相同的容器标签页内打开本看板，以便直接读取同容器凭据。
     </p>
     <div style="display:flex; gap:8px; margin-bottom:12px;">
       <input id="tokenInput" type="password" placeholder="粘贴管理员 Token（可不带 Bearer 前缀）" style="flex:1;" />
       <button class="btn btn-primary" id="btnSaveToken">进入看板</button>
     </div>
-    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-      <a class="btn btn-outline btn-sm" href="{{ $adminUrl ?? '/' }}">前往 Xboard 管理后台登录</a>
-      <span id="authErr" style="font-size:12px; color:hsl(var(--rose));"></span>
+    <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <a class="btn btn-outline btn-sm" href="{{ $adminUrl ?? '/' }}">前往 Xboard 管理后台登录</a>
+        <button type="button" class="btn btn-ghost btn-sm" id="btnRetryAuto">重新自动识别</button>
+      </div>
     </div>
+    <div id="authErr" style="margin-top:10px; font-size:12px; color:hsl(var(--rose)); line-height:1.5;"></div>
   </div>
 </div>
 
@@ -486,6 +492,7 @@
           <h1 class="brand-title">
             <span>用户访问审计看板</span>
             <span class="pill pill-muted">AccessAudit</span>
+            <span class="pill pill-ok" id="credSourceBadge" style="display:none;" title="当前命中的管理员凭据来源"></span>
             <span class="pill pill-warn" id="blockRulesBadge" style="display:none;">0 条主动拦截规则</span>
           </h1>
           <div class="brand-sub">xboard-core 域名嗅探聚合 · 违规标红与节点主动拦截闭环</div>
@@ -769,6 +776,13 @@ function toggleTheme() {
 
 window.addEventListener('storage', (e) => {
   if (e.key === 'vite-ui-theme') applyThemeUI();
+  if (e.key && TOKEN_KEYS.includes(e.key)) {
+    // 后台在同容器重新登录后，主动失效内存中的旧凭据缓存，确保下次请求优先选用最新 XBOARD_ACCESS_TOKEN
+    if (!activeCredential || e.key === 'XBOARD_ACCESS_TOKEN') {
+      activeCredential = null;
+      credentialVerified = false;
+    }
+  }
 });
 
 /* ---------------- Toast 提示 ---------------- */
@@ -781,7 +795,22 @@ function toast(msg, kind = 'ok') {
   setTimeout(() => { el.style.opacity = '0'; el.style.transition = 'opacity 0.2s'; setTimeout(() => el.remove(), 220); }, 3200);
 }
 
-/* ---------------- 鉴权凭据自动识别 ---------------- */
+/* ---------------- 鉴权凭据自动识别与回退 ---------------- */
+const MANUAL_TOKEN_KEY = 'access_audit_admin_token';
+// 严格按优先级排序：实时 Xboard 后台凭据永远优先于历史手动凭据，防止残留旧键盖过当前会话
+const TOKEN_KEYS = [
+  'XBOARD_ACCESS_TOKEN',
+  'Xboard_access_token',
+  'xboard_access_token',
+  'auth_data',
+  'authorization',
+  'access_token',
+  MANUAL_TOKEN_KEY,
+];
+
+let activeCredential = null;
+let credentialVerified = false;
+
 function extractTokenString(raw) {
   if (!raw || typeof raw !== 'string') return '';
   let v = raw.trim();
@@ -792,8 +821,9 @@ function extractTokenString(raw) {
       if (typeof parsed === 'string') {
         v = parsed.trim();
       } else if (parsed && typeof parsed === 'object') {
-        if (parsed.expire && typeof parsed.expire === 'number' && parsed.expire <= Date.now()) {
-          return '';
+        if (typeof parsed.expire === 'number' && parsed.expire > 0) {
+          const expMs = parsed.expire < 1e12 ? parsed.expire * 1000 : parsed.expire;
+          if (expMs <= Date.now()) return '';
         }
         const cand = parsed.value ?? parsed.auth_data ?? parsed.authData ?? parsed.access_token ?? parsed.token ?? (parsed.state && (parsed.state.auth_data ?? parsed.state.token));
         v = typeof cand === 'string' ? cand.trim() : '';
@@ -804,39 +834,130 @@ function extractTokenString(raw) {
   return v.length > 10 ? v : '';
 }
 
-function detectToken() {
-  const keys = [
-    'access_audit_admin_token',
-    'XBOARD_ACCESS_TOKEN',
-    'Xboard_access_token',
-    'xboard_access_token',
-    'auth_data',
-    'authorization',
-    'access_token',
-  ];
-  for (const store of [localStorage, sessionStorage]) {
-    for (const k of keys) {
+function getStorageEntries() {
+  const stores = [];
+  try { if (typeof localStorage !== 'undefined' && localStorage) stores.push(['localStorage', localStorage]); } catch {}
+  try { if (typeof sessionStorage !== 'undefined' && sessionStorage) stores.push(['sessionStorage', sessionStorage]); } catch {}
+  return stores;
+}
+
+function collectTokenCandidates() {
+  const out = [];
+  const seen = new Set();
+  const stores = getStorageEntries();
+  for (const k of TOKEN_KEYS) {
+    for (const [storageName, store] of stores) {
       let raw = null;
       try { raw = store.getItem(k); } catch {}
       const tok = extractTokenString(raw);
-      if (tok) return tok;
+      if (!tok || seen.has(tok)) continue;
+      seen.add(tok);
+      out.push({
+        token: tok,
+        key: k,
+        storageName,
+        label: `${storageName} · ${k}`,
+        isManual: k === MANUAL_TOKEN_KEY,
+      });
     }
   }
-  return '';
+  return out;
 }
 
-function authHeader() {
-  const t = detectToken();
-  return t ? { 'Authorization': 'Bearer ' + t } : {};
+function buildCandidateOrder() {
+  const out = [];
+  const seen = new Set();
+  if (activeCredential && activeCredential.token) {
+    seen.add(activeCredential.token);
+    out.push(activeCredential);
+  }
+  for (const cand of collectTokenCandidates()) {
+    if (seen.has(cand.token)) continue;
+    seen.add(cand.token);
+    out.push(cand);
+  }
+  return out;
+}
+
+function setActiveCredential(cred, verified = false) {
+  activeCredential = cred || null;
+  credentialVerified = !!(activeCredential && verified);
+  const badge = document.getElementById('credSourceBadge');
+  if (!badge) return;
+  if (!activeCredential || !credentialVerified) {
+    badge.style.display = 'none';
+    badge.textContent = '';
+    return;
+  }
+  badge.className = 'pill ' + (activeCredential.isManual ? 'pill-warn' : 'pill-ok');
+  badge.textContent = activeCredential.isManual
+    ? `凭据: 手动 (${activeCredential.key})`
+    : `凭据: ${activeCredential.key}`;
+  badge.title = `当前命中的管理员凭据来源：${activeCredential.label}`;
+  badge.style.display = 'inline-flex';
+}
+
+function clearManualTokenIfMatches(failedToken) {
+  let cleared = false;
+  for (const [, store] of getStorageEntries()) {
+    try {
+      const raw = store.getItem(MANUAL_TOKEN_KEY);
+      if (raw !== null) {
+        const extracted = extractTokenString(raw);
+        if (!failedToken || !extracted || extracted === failedToken) {
+          store.removeItem(MANUAL_TOKEN_KEY);
+          cleared = true;
+        }
+      }
+    } catch {}
+  }
+  return cleared;
+}
+
+async function fetchWithAuth(url, options = {}) {
+  const candidates = buildCandidateOrder();
+  if (!candidates.length) {
+    stopAutoRefresh();
+    setActiveCredential(null);
+    showAuth('未检测到可用管理员凭据，请先登录 Xboard 后台或手动粘贴管理员 Token。');
+    throw new Error('unauthorized');
+  }
+
+  let lastStatus = 0;
+  let clearedManual = false;
+  const triedLabels = [];
+
+  for (const cand of candidates) {
+    triedLabels.push(cand.label);
+    const headers = { ...(options.headers || {}), Authorization: 'Bearer ' + cand.token };
+    const res = await fetch(url, { ...options, headers });
+    if (res.status !== 401 && res.status !== 403) {
+      setActiveCredential(cand, true);
+      if (clearedManual) {
+        toast(`已自动清理失效的旧手动凭据，当前使用 ${cand.label}`);
+      }
+      return res;
+    }
+    lastStatus = res.status;
+    if (activeCredential && activeCredential.token === cand.token) {
+      setActiveCredential(null);
+    }
+    if (clearManualTokenIfMatches(cand.token)) {
+      clearedManual = true;
+    }
+  }
+
+  stopAutoRefresh();
+  setActiveCredential(null);
+  const modal = document.getElementById('purgeModal');
+  if (modal) modal.classList.remove('open');
+  const clearedHint = clearedManual ? '（已自动清理失效的旧手动凭据 access_audit_admin_token）' : '';
+  showAuth(`管理员鉴权失败（HTTP ${lastStatus}，已依次尝试：${triedLabels.join(' → ')}）${clearedHint}。请确认已登录 Xboard 后台，或重新粘贴有效管理员 Token。`);
+  throw new Error('unauthorized');
 }
 
 async function apiGet(path) {
-  const res = await fetch(API_BASE + path, { headers: { ...authHeader(), 'Accept': 'application/json' } });
-  if (res.status === 401 || res.status === 403) {
-    stopAutoRefresh();
-    showAuth('管理员鉴权失败（HTTP ' + res.status + '），请确认已登录 Xboard 后台或粘贴有效管理员 Token。');
-    throw new Error('unauthorized');
-  }
+  const res = await fetchWithAuth(API_BASE + path, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return res.json();
 }
@@ -848,16 +969,35 @@ function showAuth(msg) {
 }
 
 function saveToken() {
-  const raw = document.getElementById('tokenInput').value.trim().replace(/^Bearer\s+/i, '');
+  const raw = document.getElementById('tokenInput').value.trim().replace(/^Bearer\s+/i, '').trim();
   if (!raw) return;
-  localStorage.setItem('access_audit_admin_token', raw);
+  try { localStorage.setItem(MANUAL_TOKEN_KEY, raw); } catch {}
+  setActiveCredential({
+    token: raw,
+    key: MANUAL_TOKEN_KEY,
+    storageName: 'localStorage',
+    label: `localStorage · ${MANUAL_TOKEN_KEY}`,
+    isManual: true,
+  });
   boot();
 }
 
 function clearToken() {
   stopAutoRefresh();
-  localStorage.removeItem('access_audit_admin_token');
+  clearManualTokenIfMatches('');
+  setActiveCredential(null);
+  const input = document.getElementById('tokenInput');
+  if (input) input.value = '';
   showAuth('');
+}
+
+function retryAutoDetect() {
+  setActiveCredential(null);
+  if (!collectTokenCandidates().length) {
+    showAuth('未在当前浏览器容器检测到可用凭据（XBOARD_ACCESS_TOKEN），请先在同容器登录 Xboard 管理后台或手动粘贴 Token。');
+    return;
+  }
+  boot();
 }
 
 /* ---------------- 格式化与安全转义 ---------------- */
@@ -1208,7 +1348,7 @@ function resetFilters() {
 
 async function exportCSV() {
   try {
-    const res = await fetch(API_BASE + '/export?' + buildFilterQuery(0), { headers: authHeader() });
+    const res = await fetchWithAuth(API_BASE + '/export?' + buildFilterQuery(0));
     if (!res.ok) { toast('导出失败: HTTP ' + res.status, 'err'); return; }
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -1219,7 +1359,7 @@ async function exportCSV() {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     toast('已开始下载 CSV 文件');
   } catch (e) {
-    toast('导出异常: ' + e.message, 'err');
+    if (e.message !== 'unauthorized') toast('导出异常: ' + e.message, 'err');
   }
 }
 
@@ -1229,9 +1369,9 @@ async function executePurge() {
   const btn = document.getElementById('btnConfirmPurge');
   btn.disabled = true;
   try {
-    const res = await fetch(API_BASE + '/purge', {
+    const res = await fetchWithAuth(API_BASE + '/purge', {
       method: 'POST',
-      headers: { ...authHeader(), 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify({ older_than_days: n })
     });
     if (!res.ok) { toast('清理失败: HTTP ' + res.status, 'err'); return; }
@@ -1240,7 +1380,7 @@ async function executePurge() {
     toast(`已清理 ${fmtNum(data?.data?.deleted ?? 0)} 条过期审计记录`);
     await refreshAll(true);
   } catch (e) {
-    toast('清理请求失败: ' + e.message, 'err');
+    if (e.message !== 'unauthorized') toast('清理请求失败: ' + e.message, 'err');
   } finally {
     btn.disabled = false;
   }
@@ -1273,6 +1413,7 @@ document.addEventListener('click', (e) => {
 });
 
 document.getElementById('btnSaveToken').addEventListener('click', saveToken);
+document.getElementById('btnRetryAuto').addEventListener('click', retryAutoDetect);
 document.getElementById('tokenInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveToken(); });
 document.getElementById('btnSwitchToken').addEventListener('click', clearToken);
 document.getElementById('btnTheme').addEventListener('click', toggleTheme);
@@ -1324,14 +1465,20 @@ window.addEventListener('resize', () => {
 
 async function boot() {
   applyThemeUI();
-  if (!detectToken()) {
+  if (!buildCandidateOrder().length) {
     showAuth('');
     return;
   }
   document.getElementById('authGate').style.display = 'none';
   document.getElementById('app').style.display = 'block';
   try {
-    await refreshAll(false);
+    // 未确认有效凭据前先串行探测一次 stats，避免并行触发重复的 401/403 候选回退
+    if (!credentialVerified) {
+      await loadStats(false);
+      await searchLogs(curPage);
+    } else {
+      await refreshAll(false);
+    }
   } catch (e) {
     if (e.message !== 'unauthorized') toast('加载失败：' + e.message, 'err');
   }

@@ -160,3 +160,49 @@ kernel:
 		t.Fatalf("env override failed: node=%+v kernel=%+v audit=%+v", c.Node, c.Kernel, c.Audit)
 	}
 }
+
+func TestGateMaxConnsAndCertConfig(t *testing.T) {
+	p := write(t, `
+node:
+  api_host: https://panel.example.com
+  node_id: 2
+  api_key: secret
+gate:
+  max_conns_per_user: 256
+cert:
+  dir: /var/lib/xboard-core/certs
+  email: ops@example.com
+  http_listen: :8080
+  renew_before_days: 20
+`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if c.Gate.MaxConnsPerUser != 256 {
+		t.Fatalf("expected MaxConnsPerUser=256, got %d", c.Gate.MaxConnsPerUser)
+	}
+	if c.Cert.Dir != "/var/lib/xboard-core/certs" || c.Cert.Email != "ops@example.com" || c.Cert.HTTPListen != ":8080" || c.Cert.RenewBeforeDays != 20 {
+		t.Fatalf("unexpected cert conf: %+v", c.Cert)
+	}
+
+	t.Run("env overrides", func(t *testing.T) {
+		t.Setenv("XBOARD_GATE_MAX_CONNS_PER_USER", "512")
+		t.Setenv("XBOARD_CERT_EMAIL", "env@example.com")
+		c2, err := Load(p)
+		if err != nil {
+			t.Fatalf("Load with env: %v", err)
+		}
+		if c2.Gate.MaxConnsPerUser != 512 || c2.Cert.Email != "env@example.com" {
+			t.Fatalf("env override failed: gate=%+v cert=%+v", c2.Gate, c2.Cert)
+		}
+	})
+
+	bad := write(t, `
+node: {api_host: https://panel.example.com, node_id: 2, api_key: secret}
+gate: {max_conns_per_user: -1}
+`)
+	if _, err := Load(bad); err == nil {
+		t.Fatal("expected negative max_conns_per_user to fail validation")
+	}
+}

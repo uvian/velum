@@ -1,7 +1,7 @@
 # 现状清单：已实现 / 未实现 / 怎么验
 
-> **当前正式版本：`v0.2.1`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.1.1`，内核基线 `XTLS/Xray-core v26.11.9`）。
-> 已通过全量单元测试（`-race`）、`govulncheck`、**29/29 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、主动域名拦截闭环与后台一键入口注入），并在 Debian 12 实机完成 **10+ 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段待办见文末 **[§10](#10-v010--v021-生产化里程碑10-天实机长稳验证与下一阶段路线)**；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
+> **当前正式版本：`v0.2.2`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.1.2`，内核基线 `XTLS/Xray-core v26.11.9`）。
+> 已通过全量单元测试（`-race`）、`govulncheck`、**29/29 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、主动域名拦截闭环与后台一键入口同标签页内联注入），并在 Debian 12 实机完成 **10+ 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段建议见文末 **[§10](#10-v010--v022-生产化里程碑10-天实机长稳验证与下一阶段路线)**；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 *(以下 §1–§9 保留早期从零构建、契约核对与安全复核的完整历史证据记录。)*
 
@@ -465,7 +465,7 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 
 ---
 
-## 10. `v0.1.0` ~ `v0.2.1` 生产化里程碑、10 天实机长稳验证与下一阶段路线（2026-11-29 ~ 2026-12-10）
+## 10. `v0.1.0` ~ `v0.2.2` 生产化里程碑、10 天实机长稳验证与下一阶段路线（2026-11-29 ~ 2026-12-10）
 
 ### 10.1 架构定型与已交付版本
 
@@ -474,13 +474,14 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | **`v0.1.0`** | #1, #2, #3 | 确立「**零修改官方 `cedar2025/Xboard` 源码**」原则：通过原生插件 `panel-plugin/AccessAudit` 实现 ClashMeta `support-x25519mlkem768` 自动注入与 MariaDB 分用户访问审计；节点侧落地防设备数激增闸门（IPv6 `/64` + 活跃连接追踪 + LRU 驱逐 + `sync.devices`）、`RouteOnly` 域名嗅探、REALITY `X25519` 过渡热切换开关（`SIGHUP`）、一键引导脚本 `scripts/install.sh`、零配置 `docker-compose.yml`、多架构 Release + GHCR 镜像及 15+ 项发版前安全/稳定性审计修复。 |
 | **`v0.2.0`** | #4 | **主动域名/IP 拦截闭环**（`AccessAudit /rules` ETag/304 → 节点防炸路由编译 → `action=block` 回流审计）；**Xboard 后台一键看板按钮**与 **shadcn/ui Slate 风格看板重构**（同步 `vite-ui-theme` 亮/暗主题、零 CDN 原生 SVG 趋势图、精确时间筛选、30s stats 缓存）；已有长连接 `0 <-> >0` 动态调速；异步解耦审计上报；REALITY `dest` 后台 TLS 1.3 + `h2` 定期探活；消除 Xray 访问日志刷屏；修复 HTTP 304 下 `LastPullOK` 停滞；WS/机器模式全面加固；新增 `deploy/grafana-dashboard.json`。 |
 | **`v0.2.1`** | #5 | 实机定位生产 Nginx `location ~ .*\.(js\|css)$` 拦截动态 `.js` 路由导致 404 的问题，将后台入口脚本改为 HTML 内联 `<script data-access-audit-entry="1">` 注入（`AccessAudit v1.1.1`）；发布产物切换为标准 **`xboard-plugin-AccessAudit.zip`**，支持 Xboard 后台「上传插件」一键覆盖升级。 |
+| **`v0.2.2`** | #7 | 完成 §10.4 全套生产加固与扩展：**P0 `go-resty` 重试日志 token/machine_id 脱敏**（自定义 `redactedRestyLogger` + 实测重试单测）；**P1 `AccessAudit v1.1.2` 看板凭据优先级与 Firefox 容器兼容**（`XBOARD_ACCESS_TOKEN` 优先、`401/403` 自动清理失效旧手动键并顺次退回、顶栏凭据来源展示、同标签页跳转）；**P1 单用户并发连接数上限 `gate.max_conns_per_user`**（支持 `SIGHUP` 热调整、`xboard_core_conn_limit_rejects_total` 指标与 48 协程/8 路并发限速精度压测）；**P2 节点侧零额外 SDK 的 ACME 自动证书管理**（`internal/certmgr`：HTTP-01 / DNS-01 Cloudflare & `httpreq` / 自签与每 12h 自动续期热重载）；完成截至 2026-12-10 上游与后量子加密（PQC）生态核查。 |
 
 ### 10.2 自动化质量门禁现状
 
-- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 多协议 `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过。
+- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 多协议 `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过，含 `internal/panel` 重试脱敏、`internal/gate` 48 协程高并发、`internal/kernel/xray` 8 路限速精度与 `internal/certmgr` 离线全链路 RFC 8555 ACME v2 单测。
 - **漏洞扫描**：CI 与 Release 均强制运行 `govulncheck ./cmd/... ./internal/...`。
 - **PHP 插件校验**：CI 自动执行全目录 `php -l` 与 `config.json` 校验。
-- **Linux 端到端真面板联调（`e2e.yml`）**：**29/29 断言通过（`PASS=29 FAIL=0 SKIP=0`）**，覆盖原版零改 `cedar2025/Xboard` + `xboard-core` + `xray` + `mihomo v1.19.34` 双向 REALITY 回归、SIGHUP 热切换、ClashMeta 插件注入、分用户访问审计入库标红、**11d 主动拦截闭环（ETag/304 → 阻断 → `action=block` 入库）**与 **11e 后台一键入口内联注入 + 趋势统计接口**。
+- **Linux 端到端真面板联调（`e2e.yml`）**：**29/29 断言通过（`PASS=29 FAIL=0 SKIP=0`）**，覆盖原版零改 `cedar2025/Xboard` + `xboard-core` + `xray` + `mihomo v1.19.34` 双向 REALITY 回归、SIGHUP 热切换、ClashMeta 插件注入、分用户访问审计入库标红、**11d 主动拦截闭环（ETag/304 → 阻断 → `action=block` 入库）**与 **11e 后台一键入口内联同标签页注入 + 趋势统计接口**。
 
 ### 10.3 实机 10 天连续运行验证（Debian 12 · VLESS+REALITY+Vision · `v0.2.0`）
 
@@ -494,20 +495,29 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | REALITY `dest` 探活 | `xboard_core_reality_dest_ok=1`，RTT `49–121 ms` | 伪装目标 TLS 1.3 + `h2` 健康 |
 | 审计与日志 | `xboard_core_audit_dropped_total=0`，`journald` 无访问日志刷屏 | 面板 MariaDB + 节点本地 JSONL 双层持久化正常 |
 
-### 10.4 下一阶段优先事项（`v0.2.2` / `v0.3.0` 路线图）
+### 10.4 `v0.2.2` 已闭环事项（2026-12-10 全部完成）
 
-以下为当前已知且建议在下一阶段解决的明确事项（新对话可直接按此清单接续推进）：
+1. **[P0 安全 — 已完成] `go-resty` 重试日志泄露 `?token=`（10 天实机日志发现）**
+   - `internal/panel/client.go` 注入 `redactedRestyLogger`（经 `slog` + `scrub()` + 客户端 `token`/`machine_id` 双重脱敏），`internal/panel/redact_test.go` 实测重试单测确认零明文泄露。
+2. **[P1 体验 — 已完成] 审计看板凭据回退与 Firefox 容器兼容（`AccessAudit v1.1.2`）**
+   - `dashboard.blade.php` 优先读取 `XBOARD_ACCESS_TOKEN`，所有管理接口走 `fetchWithAuth` 顺次退回并在 `401/403` 自动清理失效 `access_audit_admin_token`、顶栏展示凭据来源；`InjectAdminEntryMiddleware.php` 入口改为默认同标签页跳转并加入 E2E `11e` 回归守卫。
+3. **[P1 运维 — 已完成] 重负载压测与单用户并发连接数限制（`max_conns_per_user`）**
+   - `internal/gate` 新增 `MaxConnsPerUser`（支持 `SIGHUP` 热重载、`ErrConnLimit`、`xboard_core_conn_limit_rejects_total`）；新增 48 协程高并发压测（`BenchmarkGateAdmitTrackRelease`: ~2.1 µs/op）与 8 路并发限速精度集成测试（4 Mbps 目标稳态 499.98 KB/s，8/8 流零饥饿）。
+4. **[P2 功能 — 已完成] 节点侧自动化证书（ACME HTTP-01 / DNS-01）**
+   - 新增零额外第三方依赖的 `internal/certmgr`（复用 `golang.org/x/crypto/acme`），支持 HTTP-01 按需临时监听、DNS-01（原生 Cloudflare v4 API + 通用 `httpreq` webhook，支持泛域名）及自签模式，每 12 小时自动巡检续期并无缝重载内核，暴露 `xboard_core_cert_expiry_timestamp`。
+5. **[P2 持续维护 — 已核查] 上游追更与后量子加密（PQC）评估**
+   - 截至 2026-12-10，`XTLS/Xray-core v26.11.9` 与 `cedar2025/Xboard d826a3b` 仍为最新正式基线（Xray-core main 分支近期仅有常规缺陷修复如 `#7545`、`#7579`、`#7583`，未发新 tag）。
 
-1. **[P0 安全] `go-resty` 重试日志泄露 `?token=`（10 天实机日志发现）**
-   - **现象**：当面板或 CDN 出现瞬时超时/RST 触发 `resty` 内部重试时，`resty` 自带默认 `Logger` 会直接向 stderr 打印 `WARN RESTY Get "https://.../api/v2/server/...?...token=<secret>"`，绕过了外层 `redact()` / `scrub()`。
-   - **修复方向**：在 `internal/panel/client.go` 初始化 `resty.Client` 时通过 `SetLogger(...)` 注入经过 `scrub()` 脱敏的自定义 Logger，并补充单元测试确保重试日志零明文密钥。
-2. **[P1 体验] 审计看板凭据回退与 Firefox 容器兼容（`AccessAudit v1.1.2`）**
-   - **现象**：Firefox 中若残留旧手动凭据 `access_audit_admin_token`，会盖过实时 `XBOARD_ACCESS_TOKEN` 导致持续 `HTTP 403`；且带 `target="_blank"` 的侧边栏链接在 Firefox 容器扩展下可能落入空白容器。
-   - **修复方向**：`dashboard.blade.php` 改为优先读取 `XBOARD_ACCESS_TOKEN`，遇到 `401/403` 自动清理失效的旧手动键并顺次尝试候选凭据、展示命中的凭据来源；侧边栏按钮改为同标签页跳转（仍保留按 `Ctrl`/中键新开）。
-3. **[P1 运维] 重负载压测与单用户并发连接数限制（`max_conns_per_user`）**
-   - 对单节点高并发场景做 `iperf3` / 多路下载压测验证限速精度与内存峰值；按需在 `Gate` 增加每用户并发连接数上限，防止单用户 BT/下载器耗尽端口与 FD。
-4. **[P2 功能] 节点侧自动化证书（ACME HTTP-01 / DNS-01）**
-   - 当未来扩展非 REALITY 的 TLS 节点（如 VLESS+TLS+xhttp / Trojan / AnyTLS / Hysteria2）时，按面板 `cert_config` 接入自动证书签发与续期。
-5. **[P2 持续维护] 上游追更与 ECH 评估**
-   - 依赖 `.github/workflows/upstream-watch.yml` 持续跟进 `XTLS/Xray-core` 与 Go 安全更新；待客户端生态成熟后评估服务端 ECH 下发支持。
+### 10.5 下一阶段升级加固建议与后量子加密（PQC）演进方向（`v0.3.0+`）
+
+1. **后量子加密纵深加固（应对 HNDL 与 AI 加速密码分析风险）**：
+   - **当前已具备**：节点端默认强制 REALITY 混合后量子密钥交换 **`X25519MLKEM768`**（`reality_allow_legacy_x25519: false`）+ `AccessAudit` 自动为 Clash/Mihomo 注入 `support-x25519mlkem768: true`；同时内核构建层已原生透传 **`REALITY mldsa65Seed`**（抗量子服务端签名）与 **`VLESS decryption`（`mlkem768x25519plus`）**。
+   - **下一阶段建议**：在 `AccessAudit` 插件侧新增订阅增强开关，按节点配置向 Xray/Mihomo/Shadowrocket 订阅按需透传 `mldsa65Verify` 与 VLESS Post-Quantum Encryption 参数（并增加 `dest` 证书链 >3500B 探活校验，规避 ML-DSA-65 伪装目标证书过小导致的握手异常）；待 ECH 生态在客户端成熟后接入服务端 `echServerKeys` 与 DNS HTTPS 记录联动。
+2. **安全与运行时加固**：
+   - 跟踪 Xray-core main `#7545`（删除用户后主动踢断存量长连接）并在下次 Xray-core 正式发版时同步升级，填补「用户到期/被封后存量连接仍可存活」的窗口；
+   - `usergate` / `Gate` 增加可选的每节点全局并发连接上限与 `/metrics` 可选 Bearer Token 鉴权（供跨机 Prometheus 拉取而无需反向代理）；
+   - `AccessAudit` 看板增加「单用户异常并发/高频违规」自动告警与一键将目标域名加入 `block_rules` 快捷操作。
+3. **高可用与运维体验**：
+   - 扩展 `deploy/grafana-dashboard.json` 纳入 `xboard_core_conn_limit_rejects_total` 与 `xboard_core_cert_expiry_timestamp` 告警面板；
+   - 补充实机 `iperf3` 多核高吞吐基准档案（含 BBR + Vision + XHTTP 对比）。
 

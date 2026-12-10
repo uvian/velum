@@ -20,6 +20,7 @@ type Conf struct {
 	Kernel  KernelConf  `mapstructure:"Kernel"`
 	Gate    GateConf    `mapstructure:"Gate"`
 	Audit   AuditConf   `mapstructure:"Audit"`
+	Cert    CertConf    `mapstructure:"Cert"`
 }
 
 type LogConf struct {
@@ -84,7 +85,7 @@ type KernelConf struct {
 	OutboundStrategy string `mapstructure:"OutboundStrategy"`
 }
 
-// GateConf 控制设备数限制与防激增参数。
+// GateConf 控制设备数限制、防激增与单用户并发连接限制参数。
 type GateConf struct {
 	// IPv6PrefixLen 将 IPv6 客户端源地址按前缀聚合为一台设备（默认 64，防止 RFC 8981 隐私地址轮换造成设备数暴涨）。
 	IPv6PrefixLen int `mapstructure:"IPv6PrefixLen"`
@@ -94,6 +95,8 @@ type GateConf struct {
 	IdleEvictSec int `mapstructure:"IdleEvictSec"`
 	// SyncRemoteDevices 是否融合面板 WS 推来的跨节点 sync.devices 快照（默认 true）。
 	SyncRemoteDevices bool `mapstructure:"SyncRemoteDevices"`
+	// MaxConnsPerUser 单用户在本节点允许的最大活跃并发连接数（0 = 不限，建议重负载节点按需设为 256~512）。
+	MaxConnsPerUser int `mapstructure:"MaxConnsPerUser"`
 }
 
 // AuditConf 控制节点侧分用户访问审计采集、上报与主动封禁规则同步。
@@ -109,6 +112,15 @@ type AuditConf struct {
 	LocalMaxMB        int    `mapstructure:"LocalMaxMB"`        // 本地 JSONL 单文件上限 MB（默认 10）
 }
 
+// CertConf 控制节点侧 ACME 自动证书签发（HTTP-01 / DNS-01）与到期续期参数。
+type CertConf struct {
+	Dir             string `mapstructure:"Dir"`             // 证书与 ACME 账户密钥存储目录（默认 run/certs）
+	Email           string `mapstructure:"Email"`           // 默认 ACME 联系邮箱（面板 cert_config.email 为空时兜底）
+	DirectoryURL    string `mapstructure:"DirectoryURL"`    // ACME CA 目录地址（空则使用 Let's Encrypt 生产环境）
+	HTTPListen      string `mapstructure:"HTTPListen"`      // HTTP-01 临时校验监听地址（默认 :80）
+	RenewBeforeDays int    `mapstructure:"RenewBeforeDays"` // 到期前多少天触发自动续期（默认 30）
+}
+
 func defaults() *Conf {
 	return &Conf{
 		Log:    LogConf{Level: "info"},
@@ -120,6 +132,7 @@ func defaults() *Conf {
 			IdleGraceSec:      30,
 			IdleEvictSec:      15,
 			SyncRemoteDevices: true,
+			MaxConnsPerUser:   0,
 		},
 		Audit: AuditConf{
 			Enabled:           false,
@@ -130,6 +143,11 @@ func defaults() *Conf {
 			FlushEverySec:     30,
 			MaxBatch:          500,
 			LocalMaxMB:        10,
+		},
+		Cert: CertConf{
+			Dir:             "run/certs",
+			HTTPListen:      ":80",
+			RenewBeforeDays: 30,
 		},
 	}
 }
@@ -306,6 +324,28 @@ func (c *Conf) applyEnv() error {
 	} else if ok {
 		c.Audit.BlockSyncEverySec = n
 	}
+	if n, ok, err := parseEnvInt("XBOARD_GATE_MAX_CONNS_PER_USER"); err != nil {
+		return err
+	} else if ok {
+		c.Gate.MaxConnsPerUser = n
+	}
+	if v := envFirst("XBOARD_CERT_DIR"); v != "" {
+		c.Cert.Dir = v
+	}
+	if v := envFirst("XBOARD_CERT_EMAIL"); v != "" {
+		c.Cert.Email = v
+	}
+	if v := envFirst("XBOARD_CERT_DIRECTORY_URL"); v != "" {
+		c.Cert.DirectoryURL = v
+	}
+	if v := envFirst("XBOARD_CERT_HTTP_LISTEN"); v != "" {
+		c.Cert.HTTPListen = v
+	}
+	if n, ok, err := parseEnvInt("XBOARD_CERT_RENEW_BEFORE_DAYS"); err != nil {
+		return err
+	} else if ok {
+		c.Cert.RenewBeforeDays = n
+	}
 	return nil
 }
 
@@ -361,6 +401,9 @@ func (c *Conf) validate() error {
 	if c.Gate.IdleEvictSec <= 0 {
 		c.Gate.IdleEvictSec = 15
 	}
+	if c.Gate.MaxConnsPerUser < 0 {
+		return fmt.Errorf("Gate.MaxConnsPerUser must be >= 0")
+	}
 	if c.Audit.FlushEverySec <= 0 {
 		c.Audit.FlushEverySec = 30
 	}
@@ -381,6 +424,15 @@ func (c *Conf) validate() error {
 	}
 	if strings.TrimSpace(c.Audit.RulesPath) == "" {
 		c.Audit.RulesPath = "/api/v2/plugin/access-audit/rules"
+	}
+	if strings.TrimSpace(c.Cert.Dir) == "" {
+		c.Cert.Dir = "run/certs"
+	}
+	if strings.TrimSpace(c.Cert.HTTPListen) == "" {
+		c.Cert.HTTPListen = ":80"
+	}
+	if c.Cert.RenewBeforeDays <= 0 {
+		c.Cert.RenewBeforeDays = 30
 	}
 	return nil
 }
@@ -422,6 +474,7 @@ var aliases = map[string]string{
 	"gate.idle_grace_sec":                "Gate.IdleGraceSec",
 	"gate.idle_evict_sec":                "Gate.IdleEvictSec",
 	"gate.sync_remote_devices":           "Gate.SyncRemoteDevices",
+	"gate.max_conns_per_user":            "Gate.MaxConnsPerUser",
 	"audit.enabled":                      "Audit.Enabled",
 	"audit.report_to_panel":              "Audit.ReportToPanel",
 	"audit.report_path":                  "Audit.ReportPath",
@@ -431,6 +484,11 @@ var aliases = map[string]string{
 	"audit.max_batch":                    "Audit.MaxBatch",
 	"audit.local_file":                   "Audit.LocalFile",
 	"audit.local_max_mb":                 "Audit.LocalMaxMB",
+	"cert.dir":                           "Cert.Dir",
+	"cert.email":                         "Cert.Email",
+	"cert.directory_url":                 "Cert.DirectoryURL",
+	"cert.http_listen":                   "Cert.HTTPListen",
+	"cert.renew_before_days":             "Cert.RenewBeforeDays",
 }
 
 func applyAliases(v *viper.Viper) {

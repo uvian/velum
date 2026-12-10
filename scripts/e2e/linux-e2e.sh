@@ -701,10 +701,11 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
   if echo "$ADMIN_HTML" | grep -q 'data-access-audit-entry="1"' \
      && echo "$ADMIN_HTML" | grep -q 'xboard-access-audit-nav-entry' \
      && echo "$ADMIN_HTML" | grep -q '/plugin/access-audit/dashboard' \
+     && ! echo "$ADMIN_HTML" | grep -q "target = '_blank'" \
      && echo "$STATS_JSON" | grep -q '"timeline"' \
      && echo "$STATS_JSON" | grep -q '"blocked_rows"' \
      && echo "$STATS_JSON" | grep -q '"active_block_rules":1'; then
-    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，零 .js 静态路由冲突）+ stats timeline/blocked_rows 全部通过"
+    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，同标签页兼容 Firefox 容器）+ stats timeline/blocked_rows 全部通过"
   else
     bad "11e 后台入口内联注入或 stats 接口异常：admin_path=$ADMIN_PATH stats=$(echo "$STATS_JSON" | head -c 220)"
   fi
