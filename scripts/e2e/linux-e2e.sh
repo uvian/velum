@@ -725,7 +725,7 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
   if echo "$BR_GET" | grep -q "domain:blocked.e2e.test" \
      && echo "$BR_ADD" | grep -q "domain:oneclick.e2e.test" \
      && echo "$RULES_AFTER_ADD" | grep -q "domain:oneclick.e2e.test" \
-     && ! echo "$BR_REM" | grep -q '"compiled":\[.*"domain:oneclick.e2e.test"' \
+     && ! echo "$BR_REM" | grep -q '"compiled":\[[^]]*"domain:oneclick.e2e.test"' \
      && echo "$NODE2_METRICS" | grep -q "xboard_core_kicked_conns_total" \
      && echo "$NODE2_METRICS" | grep -q "xboard_core_node_conn_limit_rejects_total" \
      && echo "$NODE2_METRICS" | grep -q "xboard_core_reality_dest_pqc" \
