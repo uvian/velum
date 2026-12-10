@@ -1,7 +1,9 @@
 # 现状清单：已实现 / 未实现 / 怎么验
 
-一句话：**契约层与 `cedar2025/Xboard` master（`e68fec5`）源码级对齐；Go 侧已用 go1.27.3 全量编译并通过
-测试、vet、冒烟与 vendored 单测**（见 §3 的实测命令与输出），PHP 侧补丁仍未 lint（本机无 PHP CLI）。
+> **当前正式版本：`v0.2.1`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.1.1`，内核基线 `XTLS/Xray-core v26.11.9`）。
+> 已通过全量单元测试（`-race`）、`govulncheck`、**29/29 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、主动域名拦截闭环与后台一键入口注入），并在 Debian 12 实机完成 **10+ 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段待办见文末 **[§10](#10-v010--v021-生产化里程碑10-天实机长稳验证与下一阶段路线)**；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
+
+*(以下 §1–§9 保留早期从零构建、契约核对与安全复核的完整历史证据记录。)*
 
 ---
 
@@ -453,10 +455,59 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 面板 HEAD 在同一时间复查仍是 `d826a3b`（无新提交、无 tag/release），即本文档的兼容基线没有漂移。
 
 
-### 9.9 仍未做（明确列着）
+### 9.9 仍未做（早期记录，见 §10 最新状态）
 
 - `usergate` 的 UDP 会话（UoT）与 TCP 分别计数，`active_conns` 语义按"链路"而非"用户连接"；
-- 机器模式的 `sync.nodes` / `sync.devices` 只做 runner 增删，`sync.devices` 仍未消费；
+- ~~机器模式的 `sync.nodes` / `sync.devices` 只做 runner 增删，`sync.devices` 仍未消费~~ → **已在 `v0.1.0` 完成 `sync.devices` 跨节点设备融合**；
 - ECH：`internal/kernel/xray` 只解析 `tls_settings.ech`，未真正下发；
-- 面板补丁只做了 `php -l` 与 E2E 单实例验证，未在真实多节点生产面板上灰度；
+- ~~面板补丁只做了 `php -l` 与 E2E 单实例验证~~ → **已切换为零修改官方 Xboard 源码的原生插件路线 `panel-plugin/AccessAudit` 并在生产面板实机验证**；
 - `sing-box` 侧没有设备数/限速闸门（这是 fail-closed 策略成立的前提，不是待修项）。
+
+---
+
+## 10. `v0.1.0` ~ `v0.2.1` 生产化里程碑、10 天实机长稳验证与下一阶段路线（2026-11-29 ~ 2026-12-10）
+
+### 10.1 架构定型与已交付版本
+
+| 版本 | 合并 PR | 核心交付 |
+| --- | --- | --- |
+| **`v0.1.0`** | #1, #2, #3 | 确立「**零修改官方 `cedar2025/Xboard` 源码**」原则：通过原生插件 `panel-plugin/AccessAudit` 实现 ClashMeta `support-x25519mlkem768` 自动注入与 MariaDB 分用户访问审计；节点侧落地防设备数激增闸门（IPv6 `/64` + 活跃连接追踪 + LRU 驱逐 + `sync.devices`）、`RouteOnly` 域名嗅探、REALITY `X25519` 过渡热切换开关（`SIGHUP`）、一键引导脚本 `scripts/install.sh`、零配置 `docker-compose.yml`、多架构 Release + GHCR 镜像及 15+ 项发版前安全/稳定性审计修复。 |
+| **`v0.2.0`** | #4 | **主动域名/IP 拦截闭环**（`AccessAudit /rules` ETag/304 → 节点防炸路由编译 → `action=block` 回流审计）；**Xboard 后台一键看板按钮**与 **shadcn/ui Slate 风格看板重构**（同步 `vite-ui-theme` 亮/暗主题、零 CDN 原生 SVG 趋势图、精确时间筛选、30s stats 缓存）；已有长连接 `0 <-> >0` 动态调速；异步解耦审计上报；REALITY `dest` 后台 TLS 1.3 + `h2` 定期探活；消除 Xray 访问日志刷屏；修复 HTTP 304 下 `LastPullOK` 停滞；WS/机器模式全面加固；新增 `deploy/grafana-dashboard.json`。 |
+| **`v0.2.1`** | #5 | 实机定位生产 Nginx `location ~ .*\.(js\|css)$` 拦截动态 `.js` 路由导致 404 的问题，将后台入口脚本改为 HTML 内联 `<script data-access-audit-entry="1">` 注入（`AccessAudit v1.1.1`）；发布产物切换为标准 **`xboard-plugin-AccessAudit.zip`**，支持 Xboard 后台「上传插件」一键覆盖升级。 |
+
+### 10.2 自动化质量门禁现状
+
+- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 多协议 `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过。
+- **漏洞扫描**：CI 与 Release 均强制运行 `govulncheck ./cmd/... ./internal/...`。
+- **PHP 插件校验**：CI 自动执行全目录 `php -l` 与 `config.json` 校验。
+- **Linux 端到端真面板联调（`e2e.yml`）**：**29/29 断言通过（`PASS=29 FAIL=0 SKIP=0`）**，覆盖原版零改 `cedar2025/Xboard` + `xboard-core` + `xray` + `mihomo v1.19.34` 双向 REALITY 回归、SIGHUP 热切换、ClashMeta 插件注入、分用户访问审计入库标红、**11d 主动拦截闭环（ETag/304 → 阻断 → `action=block` 入库）**与 **11e 后台一键入口内联注入 + 趋势统计接口**。
+
+### 10.3 实机 10 天连续运行验证（Debian 12 · VLESS+REALITY+Vision · `v0.2.0`）
+
+2026-11-30 升级至 `v0.2.0` 后，在单节点生产环境（2 vCPU / 1 GiB RAM，开启 `fq + bbr` 与访问审计）连续运行 **10.35 天（894,345 秒）** 的实测快照（2026-12-10 采集）：
+
+| 观测维度 | 实测值 | 结论 |
+| --- | --- | --- |
+| 进程稳定性 | `MainPID` 不变，`NRestarts=0`，连续在线 10.35 天 | 无崩溃、无 OOM、无重启 |
+| 内存与句柄 | `MemoryCurrent=25.2 MiB`，`OpenFDs=30` | 内存与 FD 长期平稳，无泄漏 |
+| 面板同步活性 | `xboard_core_last_pull_ok_timestamp` 持续随 304 刷新 | v0.2.0 修复生效；偶发上游 CDN/面板超时自动自愈，未中断代理 |
+| REALITY `dest` 探活 | `xboard_core_reality_dest_ok=1`，RTT `49–121 ms` | 伪装目标 TLS 1.3 + `h2` 健康 |
+| 审计与日志 | `xboard_core_audit_dropped_total=0`，`journald` 无访问日志刷屏 | 面板 MariaDB + 节点本地 JSONL 双层持久化正常 |
+
+### 10.4 下一阶段优先事项（`v0.2.2` / `v0.3.0` 路线图）
+
+以下为当前已知且建议在下一阶段解决的明确事项（新对话可直接按此清单接续推进）：
+
+1. **[P0 安全] `go-resty` 重试日志泄露 `?token=`（10 天实机日志发现）**
+   - **现象**：当面板或 CDN 出现瞬时超时/RST 触发 `resty` 内部重试时，`resty` 自带默认 `Logger` 会直接向 stderr 打印 `WARN RESTY Get "https://.../api/v2/server/...?...token=<secret>"`，绕过了外层 `redact()` / `scrub()`。
+   - **修复方向**：在 `internal/panel/client.go` 初始化 `resty.Client` 时通过 `SetLogger(...)` 注入经过 `scrub()` 脱敏的自定义 Logger，并补充单元测试确保重试日志零明文密钥。
+2. **[P1 体验] 审计看板凭据回退与 Firefox 容器兼容（`AccessAudit v1.1.2`）**
+   - **现象**：Firefox 中若残留旧手动凭据 `access_audit_admin_token`，会盖过实时 `XBOARD_ACCESS_TOKEN` 导致持续 `HTTP 403`；且带 `target="_blank"` 的侧边栏链接在 Firefox 容器扩展下可能落入空白容器。
+   - **修复方向**：`dashboard.blade.php` 改为优先读取 `XBOARD_ACCESS_TOKEN`，遇到 `401/403` 自动清理失效的旧手动键并顺次尝试候选凭据、展示命中的凭据来源；侧边栏按钮改为同标签页跳转（仍保留按 `Ctrl`/中键新开）。
+3. **[P1 运维] 重负载压测与单用户并发连接数限制（`max_conns_per_user`）**
+   - 对单节点高并发场景做 `iperf3` / 多路下载压测验证限速精度与内存峰值；按需在 `Gate` 增加每用户并发连接数上限，防止单用户 BT/下载器耗尽端口与 FD。
+4. **[P2 功能] 节点侧自动化证书（ACME HTTP-01 / DNS-01）**
+   - 当未来扩展非 REALITY 的 TLS 节点（如 VLESS+TLS+xhttp / Trojan / AnyTLS / Hysteria2）时，按面板 `cert_config` 接入自动证书签发与续期。
+5. **[P2 持续维护] 上游追更与 ECH 评估**
+   - 依赖 `.github/workflows/upstream-watch.yml` 持续跟进 `XTLS/Xray-core` 与 Go 安全更新；待客户端生态成熟后评估服务端 ECH 下发支持。
+
