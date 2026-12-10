@@ -4,11 +4,12 @@
 取 `wyx2685/v2node` 的**现代协议覆盖 + 内核集成方式**，取 `cedar2025/Xboard-Node` 的**运维层（推送/机器模式/证书/双内核）**，内核基线锁 **Xray-core v26.11.9**。
 
 > 文档：
+> [CHANGELOG.md](CHANGELOG.md)（版本变更记录）·
 > [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md)（生产部署 / 三步灰度 / 持续升级手册）·
 > [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)（Xboard 原生审计与 REALITY 兼容插件）·
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（架构与决策记录）·
 > [docs/CONTRACT.md](docs/CONTRACT.md)（与面板的逐字段契约，含证据行号）·
-> [docs/STATUS.md](docs/STATUS.md)（已实现 / 未实现 / 怎么验）·
+> [docs/STATUS.md](docs/STATUS.md)（已实现 / 10 天实机验证 / 下一阶段路线）·
 > [SECURITY.md](SECURITY.md)（威胁模型 / 安全默认值 / 攻击面与防护 / 部署清单）
 
 
