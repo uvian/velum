@@ -1,9 +1,21 @@
 package xray
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xboard-ng/xboard-core/internal/panel"
 )
@@ -218,4 +230,177 @@ func TestFreedomAllowsPrivateWhenEnabled(t *testing.T) {
 	if _, err := buildOutbounds(true, nil); err != nil {
 		t.Fatalf("allow 规则没被上游接受: %v", err)
 	}
+}
+
+func TestBuildVLESSPostQuantumDecryption(t *testing.T) {
+	key32 := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	key64 := base64.RawURLEncoding.EncodeToString(make([]byte, 64))
+	pqDec := "mlkem768x25519plus.native.600s." + key32 + "." + key64
+
+	n := &panel.NodeConfig{
+		Protocol:   "vless",
+		ListenIP:   "127.0.0.1",
+		ServerPort: 8443,
+		Network:    "tcp",
+		TLS:        panel.SecurityNone,
+		Decryption: pqDec,
+		Tag:        "node-pq",
+	}
+	if _, err := Build(n, users()); err != nil {
+		t.Fatalf("valid VLESS PQ decryption should succeed, got %v", err)
+	}
+
+	// 旧版错误字面量（缺少 mode/seconds/keys）必须被拒绝。
+	nBad := *n
+	nBad.Decryption = "mlkem768x25519plus"
+	if _, err := Build(&nBad, users()); err == nil {
+		t.Fatal("bare mlkem768x25519plus without mode/keys must fail")
+	}
+}
+
+func makeSyntheticECHKeySetBase64() string {
+	priv := make([]byte, 32)
+	cfg := make([]byte, 48)
+	buf := make([]byte, 0, 2+len(priv)+2+len(cfg))
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(priv)))
+	buf = append(buf, priv...)
+	buf = binary.BigEndian.AppendUint16(buf, uint16(len(cfg)))
+	buf = append(buf, cfg...)
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func writeTempSelfSignedCert(t *testing.T) (string, string) {
+	t.Helper()
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "ech.example.com"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		DNSNames:     []string{"ech.example.com"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certPath := filepath.Join(dir, "cert.pem")
+	keyPath := filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certPath, keyPath
+}
+
+func TestBuildTLSWithECHServerKeys(t *testing.T) {
+	certPath, keyPath := writeTempSelfSignedCert(t)
+	echB64 := makeSyntheticECHKeySetBase64()
+
+	t.Run("inline base64 from panel tls_settings", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"server_name":     "ech.example.com",
+			"cert_file":       certPath,
+			"key_file":        keyPath,
+			"ech_server_keys": echB64,
+		})
+		n := &panel.NodeConfig{
+			Protocol:    "vless",
+			ListenIP:    "127.0.0.1",
+			ServerPort:  8443,
+			Network:     "xhttp",
+			TLS:         panel.SecurityTLS,
+			TLSSettings: raw,
+			Tag:         "node-ech-inline",
+		}
+		if _, err := Build(n, users()); err != nil {
+			t.Fatalf("Build with inline ECH keys failed: %v", err)
+		}
+	})
+
+	t.Run("PEM file fallback from cert.ech_server_keys", func(t *testing.T) {
+		decoded, _ := base64.StdEncoding.DecodeString(echB64)
+		pemBytes := pem.EncodeToMemory(&pem.Block{Type: "ECH KEYS", Bytes: decoded})
+		echFile := filepath.Join(t.TempDir(), "ech.pem")
+		if err := os.WriteFile(echFile, pemBytes, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		SetDefaultECHServerKeys("@" + echFile)
+		t.Cleanup(func() { SetDefaultECHServerKeys("") })
+
+		raw, _ := json.Marshal(map[string]any{
+			"server_name": "ech.example.com",
+			"cert_file":   certPath,
+			"key_file":    keyPath,
+			"ech":         true,
+		})
+		n := &panel.NodeConfig{
+			Protocol:    "vless",
+			ListenIP:    "127.0.0.1",
+			ServerPort:  8443,
+			Network:     "xhttp",
+			TLS:         panel.SecurityTLS,
+			TLSSettings: raw,
+			Tag:         "node-ech-file",
+		}
+		if _, err := Build(n, users()); err != nil {
+			t.Fatalf("Build with PEM file ECH keys failed: %v", err)
+		}
+	})
+
+	t.Run("official Xboard object schema ech.{enabled,key}", func(t *testing.T) {
+		decoded, _ := base64.StdEncoding.DecodeString(echB64)
+		pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "ECH KEYS", Bytes: decoded}))
+		raw, _ := json.Marshal(map[string]any{
+			"server_name": "ech.example.com",
+			"cert_file":   certPath,
+			"key_file":    keyPath,
+			"ech": map[string]any{
+				"enabled": true,
+				"key":     pemStr,
+			},
+		})
+		n := &panel.NodeConfig{
+			Protocol:    "vless",
+			ListenIP:    "127.0.0.1",
+			ServerPort:  8443,
+			Network:     "xhttp",
+			TLS:         panel.SecurityTLS,
+			TLSSettings: raw,
+			Tag:         "node-ech-obj",
+		}
+		if _, err := Build(n, users()); err != nil {
+			t.Fatalf("Build with Xboard object ECH failed: %v", err)
+		}
+	})
+
+	t.Run("invalid ECH keys rejected", func(t *testing.T) {
+		raw, _ := json.Marshal(map[string]any{
+			"server_name":     "ech.example.com",
+			"cert_file":       certPath,
+			"key_file":        keyPath,
+			"ech_server_keys": "not-valid-base64!!!",
+		})
+		n := &panel.NodeConfig{
+			Protocol:    "vless",
+			ListenIP:    "127.0.0.1",
+			ServerPort:  8443,
+			Network:     "tcp",
+			TLS:         panel.SecurityTLS,
+			TLSSettings: raw,
+			Tag:         "node-ech-bad",
+		}
+		if _, err := Build(n, users()); err == nil {
+			t.Fatal("expected invalid ECH server keys to fail Build")
+		}
+	})
 }

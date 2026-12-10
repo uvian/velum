@@ -66,4 +66,16 @@ class AuditConfig
         }
         return $default;
     }
+
+    /**
+     * 安全合并并持久化插件配置（PluginConfigService::updateConfig 会以全量键值对覆写 plugins.config）。
+     *
+     * @param array<string, mixed> $patch
+     */
+    public static function update(array $patch): bool
+    {
+        $service = app(PluginConfigService::class);
+        $merged = array_merge(self::all(), $patch);
+        return (bool) $service->updateConfig('access_audit', $merged);
+    }
 }

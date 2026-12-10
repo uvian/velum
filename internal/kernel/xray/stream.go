@@ -1,15 +1,19 @@
 package xray
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 
 	"github.com/xboard-ng/xboard-core/internal/panel"
 	"github.com/xtls/xray-core/infra/conf"
+	xraytls "github.com/xtls/xray-core/transport/internet/tls"
 )
 
 // 传输层白名单：只放行 v26.11.9 仍在、且我们真的会用的四种 + tcp。
@@ -153,11 +157,72 @@ func buildTLS(node *panel.NodeConfig) (*conf.TLSConfig, error) {
 	if certFile == "" || keyFile == "" {
 		return nil, fmt.Errorf("xray: tls 已启用但缺少证书（cert_config.cert_file/key_file 或 tls_settings）")
 	}
+	echKeys, err := resolveECHServerKeys(ts.EffectiveECHServerKeys(), ts.ECH.Enabled)
+	if err != nil {
+		return nil, err
+	}
 	return &conf.TLSConfig{
 		Certs:            []*conf.TLSCertConfig{{CertFile: certFile, KeyFile: keyFile}},
 		ServerName:       ts.ServerName,
 		RejectUnknownSNI: ts.RejectUnknownSNI,
+		ECHServerKeys:    echKeys,
 	}, nil
+}
+
+// resolveECHServerKeys 解析服务端 ECH 密钥（优先面板 tls_settings.ech_server_keys，其次本地 cert.ech_server_keys）。
+// 支持直接传标准 base64 串、PEM（-----BEGIN ECH KEYS-----）或本地文件路径（前缀 "@" / "/" / "./"）。
+func resolveECHServerKeys(panelKeys string, echFlag bool) (string, error) {
+	raw := strings.TrimSpace(panelKeys)
+	if raw == "" {
+		raw = currentDefaultECHServerKeys()
+	}
+	if raw == "" {
+		if echFlag {
+			slog.Warn("xray: tls_settings.ech=true 但未提供 ech_server_keys（面板或 cert.ech_server_keys），服务端 ECH 暂未启用")
+		}
+		return "", nil
+	}
+	if strings.HasPrefix(raw, "@") || strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "./") {
+		p := strings.TrimPrefix(raw, "@")
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return "", fmt.Errorf("xray: 读取 ECH server keys 文件 %s 失败: %w", p, err)
+		}
+		raw = strings.TrimSpace(string(b))
+	}
+	if strings.Contains(raw, "-----BEGIN ") {
+		rest := []byte(raw)
+		var picked []byte
+		for {
+			var blk *pem.Block
+			blk, rest = pem.Decode(rest)
+			if blk == nil {
+				break
+			}
+			if strings.EqualFold(strings.TrimSpace(blk.Type), "ECH KEYS") {
+				picked = blk.Bytes
+				break
+			}
+			if picked == nil {
+				picked = blk.Bytes
+			}
+		}
+		if len(picked) == 0 {
+			return "", fmt.Errorf("xray: ECH server keys PEM 解析失败（未找到有效区块）")
+		}
+		raw = base64.StdEncoding.EncodeToString(picked)
+	} else {
+		raw = strings.Join(strings.Fields(raw), "")
+	}
+	decoded, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return "", fmt.Errorf("xray: ECH server keys 不是合法 base64: %w", err)
+	}
+	keys, err := xraytls.ConvertToGoECHKeys(decoded)
+	if err != nil || len(keys) == 0 {
+		return "", fmt.Errorf("xray: ECH server keys 格式非法（需为 xray tls ech 生成的 ECHKeySetList）: %v", err)
+	}
+	return raw, nil
 }
 
 // buildReality 组装 REALITY 服务端配置，并在下发前做前置校验。

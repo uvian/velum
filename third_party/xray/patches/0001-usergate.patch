@@ -56,10 +56,10 @@ index cae9735..3a76063 100644
  			if inTag == "" {
 diff --git a/app/usergate/usergate.go b/app/usergate/usergate.go
 new file mode 100644
-index 0000000..cb31f2f
+index 0000000..626a8df
 --- /dev/null
 +++ b/app/usergate/usergate.go
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,714 @@
 +// Package usergate 是节点后端注入「设备数 + 每用户限速 + 访问审计」的唯一挂载点。
 +//
 +// 为什么这样挂：Xboard-Node 用 //go:linkname 劫持 common.typeCreatorRegistry
@@ -278,10 +278,21 @@ index 0000000..cb31f2f
 +		}
 +	}
 +
++	var (
++		activeKey string
++		flag      *connFlag
++	)
++	if id.Email != "" {
++		activeKey = id.Tag + "|" + id.Email
++	}
++
 +	var onClose func()
-+	if hasTracker || upBucket != nil || downBucket != nil {
++	if hasTracker || upBucket != nil || downBucket != nil || activeKey != "" {
 +		tag, email, ip := id.Tag, id.Email, id.IP
 +		onClose = func() {
++			if activeKey != "" {
++				unregisterActiveLink(activeKey, flag)
++			}
 +			if hasTracker {
 +				ct.Release(tag, email, ip)
 +			}
@@ -290,7 +301,7 @@ index 0000000..cb31f2f
 +		}
 +	}
 +
-+	flag := newConnFlag(onClose)
++	flag = newConnFlag(onClose)
 +	// 计数包装放在最外层：限速层出错时也要能被统计到结束。
 +	if link.Reader != nil {
 +		link.Reader = &countReader{reader: link.Reader, flag: flag}
@@ -298,10 +309,13 @@ index 0000000..cb31f2f
 +	if link.Writer != nil {
 +		link.Writer = &countWriter{writer: link.Writer, flag: flag}
 +	}
++	if activeKey != "" {
++		registerActiveLink(activeKey, flag, link)
++	}
 +	return flag.done
 +}
 +
-+// ---------------------------------------------------------------- 连接计数
++// ---------------------------------------------------------------- 连接计数与存量连接即时吊销
 +
 +// activeConns 是当前被本包托管的链路数。对外暴露这个数字的意义在于：
 +// 闸门有没有真的挂在数据面上，运维从 /metrics 就能判断，而不是只能靠日志猜。
@@ -309,6 +323,79 @@ index 0000000..cb31f2f
 +
 +// ActiveConns 返回当前托管的链路数。
 +func ActiveConns() int64 { return activeConns.Load() }
++
++var (
++	activeLinksMu sync.Mutex
++	activeLinks   = make(map[string]map[*connFlag]*transport.Link)
++)
++
++func registerActiveLink(key string, flag *connFlag, link *transport.Link) {
++	activeLinksMu.Lock()
++	m := activeLinks[key]
++	if m == nil {
++		m = make(map[*connFlag]*transport.Link, 4)
++		activeLinks[key] = m
++	}
++	m[flag] = link
++	activeLinksMu.Unlock()
++}
++
++func unregisterActiveLink(key string, flag *connFlag) {
++	activeLinksMu.Lock()
++	if m, ok := activeLinks[key]; ok {
++		delete(m, flag)
++		if len(m) == 0 {
++			delete(activeLinks, key)
++		}
++	}
++	activeLinksMu.Unlock()
++}
++
++// KickUser 立即中断某用户在指定节点上的全部存量活跃连接（用户过期/被封禁/UUID 轮换时调用），
++// 消除“仅移除入站账号但已有长连接继续跑流量”的安全窗口。返回被中断的连接数。
++func KickUser(tag, email string) int {
++	if email == "" {
++		return 0
++	}
++	key := tag + "|" + email
++	activeLinksMu.Lock()
++	conns := activeLinks[key]
++	delete(activeLinks, key)
++	activeLinksMu.Unlock()
++	for flag, link := range conns {
++		Close(link)
++		flag.done()
++	}
++	return len(conns)
++}
++
++// KickNode 立即中断指定节点上的全部活跃连接（节点关闭或停机时兜底清理）。
++func KickNode(tag string) int {
++	prefix := tag + "|"
++	var victims []struct {
++		flag *connFlag
++		link *transport.Link
++	}
++	activeLinksMu.Lock()
++	for k, conns := range activeLinks {
++		if !strings.HasPrefix(k, prefix) {
++			continue
++		}
++		for flag, link := range conns {
++			victims = append(victims, struct {
++				flag *connFlag
++				link *transport.Link
++			}{flag: flag, link: link})
++		}
++		delete(activeLinks, k)
++	}
++	activeLinksMu.Unlock()
++	for _, v := range victims {
++		Close(v.link)
++		v.flag.done()
++	}
++	return len(victims)
++}
 +
 +type connFlag struct {
 +	once    sync.Once
@@ -689,10 +776,10 @@ index 0000000..cb31f2f
 +}
 diff --git a/app/usergate/usergate_test.go b/app/usergate/usergate_test.go
 new file mode 100644
-index 0000000..6de7b9c
+index 0000000..78fdea7
 --- /dev/null
 +++ b/app/usergate/usergate_test.go
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,400 @@
 +package usergate
 +
 +import (
@@ -1022,5 +1109,74 @@ index 0000000..6de7b9c
 +	bucketsMu.Unlock()
 +	if upStill || downStill {
 +		t.Fatalf("expected buckets cleaned up after conn close at rate=0, up=%v down=%v", upStill, downStill)
++	}
++}
++
++// 被封禁/过期/删号时，KickUser 必须立即中断该用户的全部存量长连接且不波及其他用户；
++// KickNode 必须清理同节点全部连接，且无活跃计数或 map 泄漏。
++func TestKickUserAndKickNode(t *testing.T) {
++	mg := &mockTrackerGate{rate: 0}
++	Install(mg)
++	defer Install(nil)
++
++	makeConn := func(tag, email, ip string) (*closablePipe, *closablePipe, func()) {
++		ctx := session.ContextWithInbound(context.Background(), &session.Inbound{
++			Tag:    tag,
++			Source: net.TCPDestination(net.ParseAddress(ip), 50000),
++			User:   &protocol.MemoryUser{Email: email},
++		})
++		rp, wp := &closablePipe{}, &closablePipe{}
++		done := Limit(ctx, &transport.Link{Reader: rp, Writer: wp})
++		return rp, wp, done
++	}
++
++	before := ActiveConns()
++	r1, w1, done1 := makeConn("node-kick", "1.u1", "10.0.1.1")
++	r2, w2, done2 := makeConn("node-kick", "1.u1", "10.0.1.2")
++	r3, w3, done3 := makeConn("node-kick", "2.u2", "10.0.1.3")
++	defer done1()
++	defer done2()
++	defer done3()
++
++	if ActiveConns() != before+3 {
++		t.Fatalf("want ActiveConns=%d, got %d", before+3, ActiveConns())
++	}
++
++	kicked := KickUser("node-kick", "1.u1")
++	if kicked != 2 {
++		t.Fatalf("expected KickUser to interrupt 2 conns, got %d", kicked)
++	}
++	if !r1.interrupted || !w1.interrupted || !r2.interrupted || !w2.interrupted {
++		t.Fatalf("u1 pipes were not interrupted: r1=%v w1=%v r2=%v w2=%v", r1.interrupted, w1.interrupted, r2.interrupted, w2.interrupted)
++	}
++	if r3.interrupted || w3.interrupted {
++		t.Fatalf("u2 should not be affected by KickUser(u1)")
++	}
++	if ActiveConns() != before+1 {
++		t.Fatalf("want ActiveConns=%d after kicking u1, got %d", before+1, ActiveConns())
++	}
++
++	// 二次 KickUser 必须幂等返回 0
++	if again := KickUser("node-kick", "1.u1"); again != 0 {
++		t.Fatalf("expected second KickUser=0, got %d", again)
++	}
++
++	// KickNode 踢掉剩余的 u2
++	kickedNode := KickNode("node-kick")
++	if kickedNode != 1 || !r3.interrupted || !w3.interrupted {
++		t.Fatalf("expected KickNode=1 and u2 interrupted, got %d", kickedNode)
++	}
++	if ActiveConns() != before {
++		t.Fatalf("want ActiveConns=%d after KickNode, got %d", before, ActiveConns())
++	}
++	if mg.tracked != 3 || mg.released != 3 {
++		t.Fatalf("tracked/released mismatch: tracked=%d released=%d", mg.tracked, mg.released)
++	}
++
++	activeLinksMu.Lock()
++	remaining := len(activeLinks)
++	activeLinksMu.Unlock()
++	if remaining != 0 {
++		t.Fatalf("expected activeLinks map empty, got %d keys", remaining)
 +	}
 +}

@@ -3,6 +3,7 @@ package xray
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/xboard-ng/xboard-core/internal/panel"
 	"github.com/xtls/xray-core/app/dispatcher"
@@ -148,13 +149,16 @@ func buildVLESS(n *panel.NodeConfig, users []panel.UserInfo) (map[string]any, er
 		clients = append(clients, c)
 	}
 	// 面板的 decryption 来自 encryption.decryption；未启用时是 null -> 空串。
+	// Xray v26.x 的 VLESS 后量子加密完整语法为 "mlkem768x25519plus.<native|xorpub|random>.<sec>s.<keys...>"，
+	// 放行该前缀后交由上游 VLessInboundConfig.Build() 做精确模式与密钥长度校验。
 	decryption := "none"
-	switch n.Decryption {
-	case "", "none":
-	case "mlkem768x25519plus":
-		decryption = n.Decryption // v26.x 的 VLESS 抗量子加密
+	dec := strings.TrimSpace(n.Decryption)
+	switch {
+	case dec == "", dec == "none":
+	case strings.HasPrefix(dec, "mlkem768x25519plus."):
+		decryption = dec
 	default:
-		return nil, fmt.Errorf("vless: unsupported decryption %q", n.Decryption)
+		return nil, fmt.Errorf("vless: unsupported decryption %q (expect \"none\" or \"mlkem768x25519plus.<mode>.<sec>s.<keys>\")", n.Decryption)
 	}
 	return map[string]any{
 		"clients":    clients,

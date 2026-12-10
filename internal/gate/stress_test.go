@@ -78,12 +78,80 @@ func TestGateMaxConnsPerUser(t *testing.T) {
 	}
 }
 
+func TestGateMaxConnsPerNode(t *testing.T) {
+	now := time.Now()
+	g := NewWithOptions(Options{
+		MaxConnsPerNode: 3,
+		Now:             func() time.Time { return now },
+	})
+	defer g.Close()
+
+	var nodeRejects atomic.Int64
+	g.OnReject(func(err error) {
+		if errors.Is(err, ErrNodeConnLimit) {
+			nodeRejects.Add(1)
+		}
+	})
+
+	g.LoadUsers("node-a", []User{
+		{UID: 1, Email: "1.u1", DeviceLimit: 5},
+		{UID: 2, Email: "2.u2", DeviceLimit: 5},
+	})
+	g.LoadUsers("node-b", []User{
+		{UID: 3, Email: "3.u3", DeviceLimit: 5},
+	})
+
+	ctx := context.Background()
+	for _, tc := range []struct{ email, ip string }{
+		{"1.u1", "1.1.1.1:1001"},
+		{"1.u1", "1.1.1.1:1002"},
+		{"2.u2", "2.2.2.2:1003"},
+	} {
+		if err := g.Admit(ctx, "node-a", tc.email, tc.ip); err != nil {
+			t.Fatalf("expected admit for %s, got %v", tc.email, err)
+		}
+		g.TrackConn("node-a", tc.email, tc.ip)
+	}
+
+	// node-a 满 3 条后，任意用户的新连接必须命中 ErrNodeConnLimit
+	if err := g.Admit(ctx, "node-a", "2.u2", "2.2.2.2:1004"); !errors.Is(err, ErrNodeConnLimit) {
+		t.Fatalf("expected ErrNodeConnLimit on node-a, got %v", err)
+	}
+	if nodeRejects.Load() != 1 {
+		t.Fatalf("expected 1 ErrNodeConnLimit reject, got %d", nodeRejects.Load())
+	}
+
+	// node-b 独立计数，不受 node-a 影响
+	if err := g.Admit(ctx, "node-b", "3.u3", "3.3.3.3:2001"); err != nil {
+		t.Fatalf("expected node-b independent admit, got %v", err)
+	}
+	g.TrackConn("node-b", "3.u3", "3.3.3.3:2001")
+
+	// 释放 node-a 上 u1 一条连接后，u2 立即恢复放行
+	g.Release("node-a", "1.u1", "1.1.1.1:1001")
+	if err := g.Admit(ctx, "node-a", "2.u2", "2.2.2.2:1005"); err != nil {
+		t.Fatalf("expected admit after release on node-a, got %v", err)
+	}
+	g.TrackConn("node-a", "2.u2", "2.2.2.2:1005")
+
+	// 热重载 SIGHUP 提高上限到 4
+	g.SetMaxConnsPerNode(4)
+	if err := g.Admit(ctx, "node-a", "2.u2", "2.2.2.2:1006"); err != nil {
+		t.Fatalf("expected admit after raising node limit to 4, got %v", err)
+	}
+	g.TrackConn("node-a", "2.u2", "2.2.2.2:1006")
+	if err := g.Admit(ctx, "node-a", "1.u1", "1.1.1.1:1007"); !errors.Is(err, ErrNodeConnLimit) {
+		t.Fatalf("expected ErrNodeConnLimit at limit 4, got %v", err)
+	}
+}
+
 func TestGateHighConcurrencyStress(t *testing.T) {
 	g := NewWithOptions(Options{
 		IPv6PrefixLen:   64,
 		IdleGrace:       20 * time.Millisecond,
 		IdleEvict:       10 * time.Millisecond,
 		MaxConnsPerUser: 16,
+		MaxConnsPerNode: 128,
 		SweepInterval:   25 * time.Millisecond,
 	})
 	defer g.Close()
@@ -152,7 +220,7 @@ func TestGateHighConcurrencyStress(t *testing.T) {
 		t.Fatal("expected admitted connections > 0")
 	}
 
-	// 所有 Release 结束后，每用户活跃连接必须严格归零，无计数泄漏
+	// 所有 Release 结束后，每用户与节点级活跃连接必须严格归零，无计数泄漏
 	g.mu.Lock()
 	for k, st := range g.users {
 		if active := st.activeConnsLocked(); active != 0 {
@@ -160,11 +228,15 @@ func TestGateHighConcurrencyStress(t *testing.T) {
 			t.Fatalf("user %s leaked activeConns=%d after all releases", k, active)
 		}
 	}
+	if nc := g.nodeConns["node-stress"]; nc != 0 {
+		g.mu.Unlock()
+		t.Fatalf("node-stress leaked nodeConns=%d after all releases", nc)
+	}
 	g.mu.Unlock()
 }
 
 func BenchmarkGateAdmitTrackRelease(b *testing.B) {
-	g := NewWithOptions(Options{MaxConnsPerUser: 512})
+	g := NewWithOptions(Options{MaxConnsPerUser: 512, MaxConnsPerNode: 4096})
 	defer g.Close()
 	g.LoadUsers("node-bench", []User{{UID: 1, Email: "1.bench", DeviceLimit: 5}})
 	ctx := context.Background()

@@ -12,16 +12,19 @@ import (
 )
 
 var (
-	logLevelVal         atomic.Value // string
-	outboundStrategyVal atomic.Value // string
-	allowPrivateTargets atomic.Bool
-	strictClientVer     atomic.Bool
-	sniffingEnabled     atomic.Bool
+	logLevelVal          atomic.Value // string
+	outboundStrategyVal  atomic.Value // string
+	defaultECHServerKeys atomic.Value // string
+	onKickFn             atomic.Value // func(int)
+	allowPrivateTargets  atomic.Bool
+	strictClientVer      atomic.Bool
+	sniffingEnabled      atomic.Bool
 )
 
 func init() {
 	logLevelVal.Store("warning")
 	outboundStrategyVal.Store("AsIs")
+	defaultECHServerKeys.Store("")
 }
 
 // SetLogLevel 设置 xray 内核日志级别（debug/info/warning/error）。空值保持默认。
@@ -118,3 +121,30 @@ func SetRealityAllowLegacyX25519(v bool) { reality.SetAllowLegacyX25519(v) }
 
 // SetSniffing 开关入站域名嗅探（RouteOnly=true）。
 func SetSniffing(v bool) { sniffingEnabled.Store(v) }
+
+// SetDefaultECHServerKeys 设置非 REALITY TLS 节点的服务端 ECH 密钥兜底值（base64 或文件路径）。
+func SetDefaultECHServerKeys(v string) { defaultECHServerKeys.Store(strings.TrimSpace(v)) }
+
+func currentDefaultECHServerKeys() string {
+	if v, ok := defaultECHServerKeys.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+// SetOnKick 注册存量连接被主动踢断时的计数回调（供 /metrics 统计）。
+func SetOnKick(fn func(int)) {
+	if fn == nil {
+		fn = func(int) {}
+	}
+	onKickFn.Store(fn)
+}
+
+func notifyKicked(n int) {
+	if n <= 0 {
+		return
+	}
+	if fn, ok := onKickFn.Load().(func(int)); ok && fn != nil {
+		fn(n)
+	}
+}

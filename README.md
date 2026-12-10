@@ -5,11 +5,12 @@
 
 > 文档：
 > [CHANGELOG.md](CHANGELOG.md)（版本变更记录）·
+> [docs/EVALUATION-VS-XBOARD-NODE.md](docs/EVALUATION-VS-XBOARD-NODE.md)（v0.3.0 稳定性/安全评估与原 Xboard-Node 量化对比）·
 > [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md)（生产部署 / 三步灰度 / 持续升级手册）·
-> [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)（Xboard 原生审计与 REALITY 兼容插件）·
+> [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)（Xboard 原生审计与 PQC/REALITY 插件）·
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（架构与决策记录）·
 > [docs/CONTRACT.md](docs/CONTRACT.md)（与面板的逐字段契约，含证据行号）·
-> [docs/STATUS.md](docs/STATUS.md)（已实现 / 10 天实机验证 / 下一阶段路线）·
+> [docs/STATUS.md](docs/STATUS.md)（已实现 / 10 天实机验证 / 路线图）·
 > [SECURITY.md](SECURITY.md)（威胁模型 / 安全默认值 / 攻击面与防护 / 部署清单）
 
 
@@ -48,21 +49,21 @@ docker compose up -d
 ## 目录
 
 ```
-cmd/xboard-core/          # 入口（node 模式 / machine 模式 / SIGHUP 热重载 / 多协议 smoke）
-internal/config/          # YAML + 环境变量零配置加载与校验（含 Gate / Audit / REALITY 兼容配置）
-internal/panel/           # 官方原版 Xboard V2 契约（ETag + msgpack + gzip 审计上报）
-internal/kernel/          # 内核抽象（专注 Xray REALITY，sing-box 可选关闭）
-internal/kernel/xray/     # 配置构建（安全默认 + RouteOnly 域名嗅探）+ 热更新
-internal/gate/            # 防激增设备数（IPv6 /64 聚合 + 活跃连接追踪 + LRU 驱逐）+ 单用户并发连接上限 + 限速
+cmd/xboard-core/          # 入口（node/machine 模式 / SIGHUP 热重载 / 可选 Bearer 鉴权 / 多协议+PQ smoke）
+internal/config/          # YAML + 环境变量零配置加载与校验（含 Gate / Audit / Cert / ECH / API Token 配置）
+internal/panel/           # 官方原版 Xboard V2 契约（ETag + msgpack + gzip 审计上报 + 重试日志全脱敏）
+internal/kernel/          # 内核抽象（专注 Xray REALITY/PQC，sing-box 可选关闭）
+internal/kernel/xray/     # 配置构建（安全默认 + VLESS PQ + 服务端 ECH + dest PQC/证书体量探活 + 删用户即时断流）
+internal/gate/            # 防激增设备数（IPv6 /64 聚合 + 活跃连接追踪 + LRU 驱逐）+ 单用户/单节点并发上限 + 限速
 internal/certmgr/         # 节点侧 ACME 自动证书签发（HTTP-01 / DNS-01 Cloudflare & httpreq）与自动续期
 internal/audit/           # 非阻塞分用户访问审计采集、窗口去重聚合与批量上报
 internal/sysinfo/         # 面板 status 必填项（cpu/mem/swap/disk，零依赖）
 internal/traffic/         # 每用户流量计数与上报
-internal/metrics/         # Prometheus 指标 + 健康检查 + /audit/recent
-third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（源码不入库）
+internal/metrics/         # Prometheus 指标（含 PQC/证书/踢断/限流）+ 健康检查 + /audit/recent
+third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（含活跃连接即时踢断，源码不入库）
 third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
-panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件（shadcn 审计看板 + 后台一键入口 + 主动拦截规则下发 + ClashMeta 注入）
-deploy/                   # 生产加固 systemd 服务文件与 Grafana Prometheus 监控面板模板
+panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.2.0（异常预警 + 一键封禁闭环 + UA 感知 PQC 订阅增强）
+deploy/                   # 生产加固 systemd 服务文件与 Grafana Prometheus 监控面板模板（含 v0.3.0 PQC/安全面板）
 Dockerfile                # 多阶段与预编译双目标镜像定义（linux/amd64, linux/arm64）
 docker-compose.yml        # 开箱即用 host 网络模式 Compose 模板（配合 .env.example）
 scripts/                  # vendor / patches / verify / bump-xray / install(引导式+回滚) / linux-e2e

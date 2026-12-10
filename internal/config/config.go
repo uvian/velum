@@ -53,6 +53,7 @@ type MachineConf struct {
 type APIConf struct {
 	Listen  string `mapstructure:"Listen"`  // 默认 127.0.0.1:8090，仅监听本地
 	Metrics bool   `mapstructure:"Metrics"` // /metrics 开关
+	Token   string `mapstructure:"Token"`   // 可选 Bearer Token，配置后 /metrics 与 /audit/recent 均强制鉴权（/healthz 保持放行）
 }
 
 type KernelConf struct {
@@ -85,7 +86,7 @@ type KernelConf struct {
 	OutboundStrategy string `mapstructure:"OutboundStrategy"`
 }
 
-// GateConf 控制设备数限制、防激增与单用户并发连接限制参数。
+// GateConf 控制设备数限制、防激增与并发连接限制参数。
 type GateConf struct {
 	// IPv6PrefixLen 将 IPv6 客户端源地址按前缀聚合为一台设备（默认 64，防止 RFC 8981 隐私地址轮换造成设备数暴涨）。
 	IPv6PrefixLen int `mapstructure:"IPv6PrefixLen"`
@@ -97,6 +98,8 @@ type GateConf struct {
 	SyncRemoteDevices bool `mapstructure:"SyncRemoteDevices"`
 	// MaxConnsPerUser 单用户在本节点允许的最大活跃并发连接数（0 = 不限，建议重负载节点按需设为 256~512）。
 	MaxConnsPerUser int `mapstructure:"MaxConnsPerUser"`
+	// MaxConnsPerNode 单节点允许的最大活跃并发连接总数（0 = 不限，用于保护宿主机端口与 FD 上限）。
+	MaxConnsPerNode int `mapstructure:"MaxConnsPerNode"`
 }
 
 // AuditConf 控制节点侧分用户访问审计采集、上报与主动封禁规则同步。
@@ -112,13 +115,14 @@ type AuditConf struct {
 	LocalMaxMB        int    `mapstructure:"LocalMaxMB"`        // 本地 JSONL 单文件上限 MB（默认 10）
 }
 
-// CertConf 控制节点侧 ACME 自动证书签发（HTTP-01 / DNS-01）与到期续期参数。
+// CertConf 控制节点侧 ACME 自动证书签发（HTTP-01 / DNS-01）、到期续期与服务端 ECH 密钥。
 type CertConf struct {
 	Dir             string `mapstructure:"Dir"`             // 证书与 ACME 账户密钥存储目录（默认 run/certs）
 	Email           string `mapstructure:"Email"`           // 默认 ACME 联系邮箱（面板 cert_config.email 为空时兜底）
 	DirectoryURL    string `mapstructure:"DirectoryURL"`    // ACME CA 目录地址（空则使用 Let's Encrypt 生产环境）
 	HTTPListen      string `mapstructure:"HTTPListen"`      // HTTP-01 临时校验监听地址（默认 :80）
 	RenewBeforeDays int    `mapstructure:"RenewBeforeDays"` // 到期前多少天触发自动续期（默认 30）
+	ECHServerKeys   string `mapstructure:"ECHServerKeys"`   // 可选非 REALITY TLS 服务端 ECH 私钥（base64 或文件路径）
 }
 
 func defaults() *Conf {
@@ -228,6 +232,9 @@ func (c *Conf) applyEnv() error {
 	if v := envFirst("XBOARD_API_LISTEN"); v != "" {
 		c.API.Listen = v
 	}
+	if v := envFirst("XBOARD_API_TOKEN"); v != "" {
+		c.API.Token = v
+	}
 	if b, ok, err := parseEnvBool("XBOARD_MACHINE_ENABLED"); err != nil {
 		return err
 	} else if ok {
@@ -329,6 +336,11 @@ func (c *Conf) applyEnv() error {
 	} else if ok {
 		c.Gate.MaxConnsPerUser = n
 	}
+	if n, ok, err := parseEnvInt("XBOARD_GATE_MAX_CONNS_PER_NODE"); err != nil {
+		return err
+	} else if ok {
+		c.Gate.MaxConnsPerNode = n
+	}
 	if v := envFirst("XBOARD_CERT_DIR"); v != "" {
 		c.Cert.Dir = v
 	}
@@ -345,6 +357,9 @@ func (c *Conf) applyEnv() error {
 		return err
 	} else if ok {
 		c.Cert.RenewBeforeDays = n
+	}
+	if v := envFirst("XBOARD_CERT_ECH_SERVER_KEYS"); v != "" {
+		c.Cert.ECHServerKeys = v
 	}
 	return nil
 }
@@ -404,6 +419,9 @@ func (c *Conf) validate() error {
 	if c.Gate.MaxConnsPerUser < 0 {
 		return fmt.Errorf("Gate.MaxConnsPerUser must be >= 0")
 	}
+	if c.Gate.MaxConnsPerNode < 0 {
+		return fmt.Errorf("Gate.MaxConnsPerNode must be >= 0")
+	}
 	if c.Audit.FlushEverySec <= 0 {
 		c.Audit.FlushEverySec = 30
 	}
@@ -461,6 +479,7 @@ var aliases = map[string]string{
 	"machine.ws_insecure":                "Machine.WSInsecure",
 	"api.listen":                         "API.Listen",
 	"api.metrics":                        "API.Metrics",
+	"api.token":                          "API.Token",
 	"kernel.xray":                        "Kernel.Xray",
 	"kernel.singbox":                     "Kernel.Singbox",
 	"kernel.singbox_binary":              "Kernel.SingboxBinary",
@@ -475,6 +494,7 @@ var aliases = map[string]string{
 	"gate.idle_evict_sec":                "Gate.IdleEvictSec",
 	"gate.sync_remote_devices":           "Gate.SyncRemoteDevices",
 	"gate.max_conns_per_user":            "Gate.MaxConnsPerUser",
+	"gate.max_conns_per_node":            "Gate.MaxConnsPerNode",
 	"audit.enabled":                      "Audit.Enabled",
 	"audit.report_to_panel":              "Audit.ReportToPanel",
 	"audit.report_path":                  "Audit.ReportPath",
@@ -489,6 +509,7 @@ var aliases = map[string]string{
 	"cert.directory_url":                 "Cert.DirectoryURL",
 	"cert.http_listen":                   "Cert.HTTPListen",
 	"cert.renew_before_days":             "Cert.RenewBeforeDays",
+	"cert.ech_server_keys":               "Cert.ECHServerKeys",
 }
 
 func applyAliases(v *viper.Viper) {

@@ -20,4 +20,6 @@ Route::prefix('api/v2/plugin/access-audit/admin')
         Route::get('/stats', [AdminAuditController::class, 'stats']);
         Route::get('/export', [AdminAuditController::class, 'export']);
         Route::post('/purge', [AdminAuditController::class, 'purge']);
+        Route::get('/block-rules', [AdminAuditController::class, 'blockRules']);
+        Route::post('/block-rules', [AdminAuditController::class, 'updateBlockRules']);
     });
