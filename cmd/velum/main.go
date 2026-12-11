@@ -36,8 +36,8 @@ import (
 	xraycore "github.com/xtls/xray-core/core"
 )
 
-// version 默认值，正式发版通过 -ldflags "-X main.version=v0.5.1" 注入真实版本号。
-var version = "0.5.1"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.5.2" 注入真实版本号。
+var version = "0.5.2"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }

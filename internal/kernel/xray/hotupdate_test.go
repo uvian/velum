@@ -2,17 +2,22 @@ package xray
 
 import (
 	"context"
+	"encoding/binary"
 	"net"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/uvian/velum/internal/gate"
 	"github.com/uvian/velum/internal/panel"
+	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/usergate"
 	"github.com/xtls/xray-core/common/buf"
+	"github.com/xtls/xray-core/common/mux"
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/protocol"
 	"github.com/xtls/xray-core/common/session"
+	"github.com/xtls/xray-core/features/routing"
 	"github.com/xtls/xray-core/transport"
 	"github.com/xtls/xray-core/transport/pipe"
 )
@@ -211,4 +216,127 @@ func TestNodeUpdateUsersHotShadowsocks2022(t *testing.T) {
 			}
 		})
 	}
+}
+
+// 回归测试（复现现网 5 台机器 XUDP 崩溃栈）：
+// 真实 Xray 实例 + usergate.Install(g) + DefaultDispatcher.Dispatch + common/mux.NewServerWorker(XUDP)
+//  1. Dispatch 返回的 inbound.Reader 必须保持原始 *pipe.Reader、inbound.Writer 保持 *dispatcher.SizeStatWriter；
+//  2. mux.ServerWorker 收到带 GlobalID 的 XUDP 帧后关闭 worker，触发 ServerWorker.monitor ->
+//     SessionManager.Close -> Session.Close -> s.input.(*pipe.Reader).ReturnAnError/Recover，
+//     绝不能触发 interface conversion panic。
+func TestXrayDispatchMuxXUDPCloseNoPanic(t *testing.T) {
+	port := freeTCPPort(t)
+	u1 := panel.UserInfo{ID: 42, UUID: "42424242-4242-4242-4242-424242424242"}
+	nodeCfg := &panel.NodeConfig{
+		Tag:        "node-xudp-reg",
+		Protocol:   "vless",
+		ServerPort: port,
+		Network:    "tcp",
+		TLS:        panel.SecurityNone,
+	}
+
+	g := gate.New()
+	defer g.Close()
+	g.LoadUsers(nodeCfg.Tag, []gate.User{{UID: u1.ID, Email: Email(u1)}})
+
+	n := NewNode(g)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := n.Start(ctx, nodeCfg, []panel.UserInfo{u1}); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		_ = n.Close()
+		usergate.Install(nil)
+	}()
+
+	disp, ok := n.instance.GetFeature(routing.DispatcherType()).(routing.Dispatcher)
+	if !ok || disp == nil {
+		t.Fatal("dispatcher feature unavailable")
+	}
+
+	inCtx := session.ContextWithInbound(ctx, &session.Inbound{
+		Tag:    nodeCfg.Tag,
+		Source: xnet.TCPDestination(xnet.ParseAddress("198.51.100.42"), 51234),
+		User:   &protocol.MemoryUser{Email: Email(u1)},
+	})
+
+	// 1) 直接验证 DefaultDispatcher.Dispatch 返回契约：Reader=*pipe.Reader, Writer=*dispatcher.SizeStatWriter
+	// 使用私网目标会走内置 block 出站并立即返回，不发外网流量。
+	probeLink, err := disp.Dispatch(inCtx, xnet.UDPDestination(xnet.ParseAddress("127.0.0.1"), 53))
+	if err != nil {
+		t.Fatalf("Dispatch direct probe: %v", err)
+	}
+	if _, ok := probeLink.Reader.(*pipe.Reader); !ok {
+		t.Fatalf("Dispatch inbound.Reader must be *pipe.Reader, got %T", probeLink.Reader)
+	}
+	if _, ok := probeLink.Writer.(*dispatcher.SizeStatWriter); !ok {
+		t.Fatalf("Dispatch inbound.Writer must be *dispatcher.SizeStatWriter, got %T", probeLink.Writer)
+	}
+	usergate.Close(probeLink)
+
+	// 2) 构造真实 mux.ServerWorker 并喂入一条带 GlobalID 的 XUDP 帧，然后关闭 worker 触发完整 XUDP Close 路径。
+	muxInR, muxInW := pipe.New()
+	muxOutR, muxOutW := pipe.New()
+	defer muxOutR.Interrupt()
+
+	worker, err := mux.NewServerWorker(inCtx, disp, &transport.Link{Reader: muxInR, Writer: muxOutW})
+	if err != nil {
+		t.Fatalf("mux.NewServerWorker: %v", err)
+	}
+
+	// 启动一个本地 UDP 回声端作为 XUDP 目标（或走 allow_private=false 被 block；使用不可达公网保留地址 192.0.2.1:53
+	// 让 freedom 保持 UDP 会话活跃直到 worker.Close()，从而稳定命中 SessionManager.Close -> Session.Close）。
+	udpTarget := xnet.UDPDestination(xnet.ParseAddress("192.0.2.1"), 53)
+	frame := buf.New()
+	frame.UDP = &udpTarget
+	meta := mux.FrameMetadata{
+		SessionID:     1,
+		SessionStatus: mux.SessionStatusNew,
+		Option:        mux.OptionData,
+		Target:        udpTarget,
+		GlobalID:      [8]byte{0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04},
+	}
+	if err := meta.WriteTo(frame); err != nil {
+		t.Fatalf("FrameMetadata.WriteTo: %v", err)
+	}
+	payload := []byte("xudp-ping")
+	var lenBuf [2]byte
+	binary.BigEndian.PutUint16(lenBuf[:], uint16(len(payload)))
+	_, _ = frame.Write(lenBuf[:])
+	_, _ = frame.Write(payload)
+
+	if err := muxInW.WriteMultiBuffer(buf.MultiBuffer{frame}); err != nil {
+		t.Fatalf("write XUDP frame: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for worker.ActiveConnections() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if worker.ActiveConnections() == 0 {
+		t.Fatal("XUDP session did not become active in mux.ServerWorker")
+	}
+
+	// 关闭 worker：旧代码此处会在 common/mux/session.go:190 立即 panic！
+	if err := worker.Close(); err != nil {
+		t.Fatalf("worker.Close: %v", err)
+	}
+	muxInW.Interrupt()
+
+	select {
+	case <-worker.WaitClosed():
+	case <-time.After(2 * time.Second):
+		t.Fatal("mux.ServerWorker did not close in time")
+	}
+	// 给 monitor() goroutine 留出执行 w.sessionManager.Close() 的时间，确保不会延迟 panic
+	time.Sleep(50 * time.Millisecond)
+
+	// 清理 XUDPManager 中的测试条目
+	mux.XUDPManager.Lock()
+	if x, ok := mux.XUDPManager.Map[meta.GlobalID]; ok {
+		x.Interrupt()
+		delete(mux.XUDPManager.Map, meta.GlobalID)
+	}
+	mux.XUDPManager.Unlock()
 }
