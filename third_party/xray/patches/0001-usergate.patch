@@ -1,5 +1,5 @@
 diff --git a/app/dispatcher/default.go b/app/dispatcher/default.go
-index cae9735..3a76063 100644
+index cae9735..a35d333 100644
 --- a/app/dispatcher/default.go
 +++ b/app/dispatcher/default.go
 @@ -6,6 +6,7 @@ import (
@@ -10,17 +10,36 @@ index cae9735..3a76063 100644
  	"github.com/xtls/xray-core/common"
  	"github.com/xtls/xray-core/common/buf"
  	"github.com/xtls/xray-core/common/errors"
-@@ -284,10 +285,21 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
+@@ -263,6 +264,16 @@ func (d *DefaultDispatcher) shouldOverride(ctx context.Context, result SniffResu
+ 	return false
+ }
+ 
++// wrapStatWriter 把 usergate 包装插进 SizeStatWriter 内层，保持外层仍是 *SizeStatWriter，
++// 确保 Linux VLESS-Vision 零拷贝 splice（proxy/proxy.go:772）仍能命中用户流量计费。
++func wrapStatWriter(w buf.Writer, wrap func(buf.Writer) buf.Writer) buf.Writer {
++	if sw, ok := w.(*SizeStatWriter); ok {
++		sw.Writer = wrap(sw.Writer)
++		return sw
++	}
++	return wrap(w)
++}
++
+ // Dispatch implements routing.Dispatcher.
+ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destination) (*transport.Link, error) {
+ 	if !destination.IsValid() {
+@@ -284,10 +295,23 @@ func (d *DefaultDispatcher) Dispatch(ctx context.Context, destination net.Destin
  
  	sniffingRequest := content.SniffingRequest
  	inbound, outbound := d.getLink(ctx)
 +	// usergate：设备数/限速闸门。未安装时是 no-op（见 app/usergate）。
++	// 必须走 LimitPair（只包装上下行 Writer），保持 inbound.Reader / outbound.Reader 为原始 *pipe.Reader，
++	// 防止 mux XUDP 关闭时 s.input.(*pipe.Reader) 强断言 panic。
 +	if err := usergate.Admit(ctx); err != nil {
 +		usergate.Close(inbound)
 +		usergate.Close(outbound)
 +		return nil, err
 +	}
-+	done := usergate.Limit(ctx, inbound)
++	done := usergate.LimitPair(ctx, inbound, outbound, wrapStatWriter)
  	if !sniffingRequest.Enabled {
 -		go d.routedDispatch(ctx, outbound, destination)
 +		go func() {
@@ -33,7 +52,7 @@ index cae9735..3a76063 100644
  			cReader := &cachedReader{
  				reader: outbound.Reader.(*pipe.Reader),
  			}
-@@ -339,6 +351,12 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
+@@ -339,6 +363,12 @@ func (d *DefaultDispatcher) DispatchLink(ctx context.Context, destination net.De
  		ctx = session.ContextWithContent(ctx, content)
  	}
  	outbound = WrapLink(ctx, d.policy, d.stats, outbound)
@@ -42,11 +61,11 @@ index cae9735..3a76063 100644
 +		usergate.Close(outbound)
 +		return err
 +	}
-+	defer usergate.Limit(ctx, outbound)()
++	defer usergate.LimitWithWriter(ctx, outbound, wrapStatWriter)()
  	sniffingRequest := content.SniffingRequest
  	if !sniffingRequest.Enabled {
  		d.routedDispatch(ctx, outbound, destination)
-@@ -489,6 +507,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
+@@ -489,6 +519,7 @@ func (d *DefaultDispatcher) routedDispatch(ctx context.Context, link *transport.
  	}
  
  	ob.Tag = handler.Tag()
@@ -56,10 +75,10 @@ index cae9735..3a76063 100644
  			if inTag == "" {
 diff --git a/app/usergate/usergate.go b/app/usergate/usergate.go
 new file mode 100644
-index 0000000..626a8df
+index 0000000..06358d4
 --- /dev/null
 +++ b/app/usergate/usergate.go
-@@ -0,0 +1,714 @@
+@@ -0,0 +1,847 @@
 +// Package usergate 是节点后端注入「设备数 + 每用户限速 + 访问审计」的唯一挂载点。
 +//
 +// 为什么这样挂：Xboard-Node 用 //go:linkname 劫持 common.typeCreatorRegistry
@@ -237,10 +256,37 @@ index 0000000..626a8df
 +	_ = common.Close(l.Writer)
 +}
 +
-+// Limit 给链路的上下行各套一个令牌桶，并顺带追踪这条连接的生命周期（ActiveConns + ConnTracker）。
-+// 返回的 done 函数保证幂等（sync.Once），调用方可在 DispatchLink/routedDispatch 结束时 defer done()，
-+// 防止出站拨号失败、嗅探早退或 XTLS-Vision 零拷贝 splice 绕过读写错误分支时泄漏 activeConns / TrackConn。
++// WriterWrapper 允许调用方（如 dispatcher）把包装逻辑插进 SizeStatWriter 内部，
++// 保持外层仍是 *dispatcher.SizeStatWriter，避免破坏 Linux 零拷贝 splice 的用户流量统计。
++type WriterWrapper func(w buf.Writer, wrap func(buf.Writer) buf.Writer) buf.Writer
++
++func applyWriterWrap(w buf.Writer, ww WriterWrapper, wrap func(buf.Writer) buf.Writer) buf.Writer {
++	if w == nil {
++		return nil
++	}
++	if ww != nil {
++		return ww(w, wrap)
++	}
++	return wrap(w)
++}
++
++func disableSpliceIfLimited(ctx context.Context, rate int64) {
++	if rate <= 0 {
++		return
++	}
++	if in := session.InboundFromContext(ctx); in != nil && in.CanSpliceCopy != 3 {
++		in.CanSpliceCopy = 3
++	}
++}
++
++// Limit 给单条链路（如 DispatchLink 的 outbound）的上下行套上令牌桶与连接生命周期追踪。
++// 返回的 done 函数保证幂等（sync.Once）。
 +func Limit(ctx context.Context, link *transport.Link) func() {
++	return LimitWithWriter(ctx, link, nil)
++}
++
++// LimitWithWriter 与 Limit 相同，但允许通过 wrapWriter 把写入包装放进 SizeStatWriter 内层。
++func LimitWithWriter(ctx context.Context, link *transport.Link, wrapWriter WriterWrapper) func() {
 +	g := gate()
 +	if g == nil || link == nil {
 +		return func() {}
@@ -265,16 +311,15 @@ index 0000000..626a8df
 +			hasTracker = true
 +		}
 +		rate := g.Rate(id.Tag, id.Email)
++		disableSpliceIfLimited(ctx, rate)
 +		key := id.Tag + "|" + id.Email
 +		if link.Writer != nil {
 +			upKey = key + "|up"
 +			upBucket = acquireBucket(upKey, rate)
-+			link.Writer = &rateWriter{ctx: ctx, writer: link.Writer, b: upBucket}
 +		}
 +		if link.Reader != nil {
 +			downKey = key + "|down"
 +			downBucket = acquireBucket(downKey, rate)
-+			link.Reader = &rateReader{ctx: ctx, reader: link.Reader, b: downBucket}
 +		}
 +	}
 +
@@ -304,13 +349,110 @@ index 0000000..626a8df
 +	flag = newConnFlag(onClose)
 +	// 计数包装放在最外层：限速层出错时也要能被统计到结束。
 +	if link.Reader != nil {
-+		link.Reader = &countReader{reader: link.Reader, flag: flag}
++		r := link.Reader
++		if downBucket != nil {
++			r = &rateReader{ctx: ctx, reader: r, b: downBucket}
++		}
++		link.Reader = &countReader{reader: r, flag: flag}
 +	}
 +	if link.Writer != nil {
-+		link.Writer = &countWriter{writer: link.Writer, flag: flag}
++		link.Writer = applyWriterWrap(link.Writer, wrapWriter, func(w buf.Writer) buf.Writer {
++			if upBucket != nil {
++				w = &rateWriter{ctx: ctx, writer: w, b: upBucket}
++			}
++			return &countWriter{writer: w, flag: flag}
++		})
 +	}
 +	if activeKey != "" {
-+		registerActiveLink(activeKey, flag, link)
++		registerActiveLink(activeKey, flag, activeLinkPair{a: link})
++	}
++	return flag.done
++}
++
++// LimitPair 专用于 DefaultDispatcher.Dispatch：只包装 inbound.Writer（上行）与 outbound.Writer（下行），
++// 绝不替换 inbound.Reader / outbound.Reader，保证两者保持原始 *pipe.Reader：
++//   - common/mux/session.go:190,193 对 XUDP 会话的 s.input.(*pipe.Reader) 强断言永不 panic；
++//   - app/dispatcher/default.go:304 嗅探分支对 outbound.Reader.(*pipe.Reader) 强断言永不 panic；
++//   - 通过 wrapWriter 将包装插入 SizeStatWriter 内层，不破坏 Linux VLESS-Vision 零拷贝 splice 流量计费。
++func LimitPair(ctx context.Context, inbound, outbound *transport.Link, wrapWriter WriterWrapper) func() {
++	g := gate()
++	if g == nil || (inbound == nil && outbound == nil) {
++		return func() {}
++	}
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	id := identify(ctx)
++
++	var (
++		ct         ConnTracker
++		hasTracker bool
++		upKey      string
++		downKey    string
++		upBucket   *bucket
++		downBucket *bucket
++	)
++	if id.Email != "" {
++		if t, ok := g.(ConnTracker); ok {
++			t.TrackConn(id.Tag, id.Email, id.IP)
++			ct = t
++			hasTracker = true
++		}
++		rate := g.Rate(id.Tag, id.Email)
++		disableSpliceIfLimited(ctx, rate)
++		key := id.Tag + "|" + id.Email
++		if inbound != nil && inbound.Writer != nil {
++			upKey = key + "|up"
++			upBucket = acquireBucket(upKey, rate)
++		}
++		if outbound != nil && outbound.Writer != nil {
++			downKey = key + "|down"
++			downBucket = acquireBucket(downKey, rate)
++		}
++	}
++
++	var (
++		activeKey string
++		flag      *connFlag
++	)
++	if id.Email != "" {
++		activeKey = id.Tag + "|" + id.Email
++	}
++
++	var onClose func()
++	if hasTracker || upBucket != nil || downBucket != nil || activeKey != "" {
++		tag, email, ip := id.Tag, id.Email, id.IP
++		onClose = func() {
++			if activeKey != "" {
++				unregisterActiveLink(activeKey, flag)
++			}
++			if hasTracker {
++				ct.Release(tag, email, ip)
++			}
++			releaseBucket(upKey, upBucket)
++			releaseBucket(downKey, downBucket)
++		}
++	}
++
++	flag = newConnFlag(onClose)
++	if inbound != nil && inbound.Writer != nil {
++		inbound.Writer = applyWriterWrap(inbound.Writer, wrapWriter, func(w buf.Writer) buf.Writer {
++			if upBucket != nil {
++				w = &rateWriter{ctx: ctx, writer: w, b: upBucket}
++			}
++			return &countWriter{writer: w, flag: flag}
++		})
++	}
++	if outbound != nil && outbound.Writer != nil {
++		outbound.Writer = applyWriterWrap(outbound.Writer, wrapWriter, func(w buf.Writer) buf.Writer {
++			if downBucket != nil {
++				w = &rateWriter{ctx: ctx, writer: w, b: downBucket}
++			}
++			return &countWriter{writer: w, flag: flag}
++		})
++	}
++	if activeKey != "" {
++		registerActiveLink(activeKey, flag, activeLinkPair{a: inbound, b: outbound})
 +	}
 +	return flag.done
 +}
@@ -324,19 +466,29 @@ index 0000000..626a8df
 +// ActiveConns 返回当前托管的链路数。
 +func ActiveConns() int64 { return activeConns.Load() }
 +
++type activeLinkPair struct {
++	a *transport.Link
++	b *transport.Link
++}
++
++func (p activeLinkPair) closeAll() {
++	Close(p.a)
++	Close(p.b)
++}
++
 +var (
 +	activeLinksMu sync.Mutex
-+	activeLinks   = make(map[string]map[*connFlag]*transport.Link)
++	activeLinks   = make(map[string]map[*connFlag]activeLinkPair)
 +)
 +
-+func registerActiveLink(key string, flag *connFlag, link *transport.Link) {
++func registerActiveLink(key string, flag *connFlag, pair activeLinkPair) {
 +	activeLinksMu.Lock()
 +	m := activeLinks[key]
 +	if m == nil {
-+		m = make(map[*connFlag]*transport.Link, 4)
++		m = make(map[*connFlag]activeLinkPair, 4)
 +		activeLinks[key] = m
 +	}
-+	m[flag] = link
++	m[flag] = pair
 +	activeLinksMu.Unlock()
 +}
 +
@@ -362,8 +514,8 @@ index 0000000..626a8df
 +	conns := activeLinks[key]
 +	delete(activeLinks, key)
 +	activeLinksMu.Unlock()
-+	for flag, link := range conns {
-+		Close(link)
++	for flag, pair := range conns {
++		pair.closeAll()
 +		flag.done()
 +	}
 +	return len(conns)
@@ -374,24 +526,24 @@ index 0000000..626a8df
 +	prefix := tag + "|"
 +	var victims []struct {
 +		flag *connFlag
-+		link *transport.Link
++		pair activeLinkPair
 +	}
 +	activeLinksMu.Lock()
 +	for k, conns := range activeLinks {
 +		if !strings.HasPrefix(k, prefix) {
 +			continue
 +		}
-+		for flag, link := range conns {
++		for flag, pair := range conns {
 +			victims = append(victims, struct {
 +				flag *connFlag
-+				link *transport.Link
-+			}{flag: flag, link: link})
++				pair activeLinkPair
++			}{flag: flag, pair: pair})
 +		}
 +		delete(activeLinks, k)
 +	}
 +	activeLinksMu.Unlock()
 +	for _, v := range victims {
-+		Close(v.link)
++		v.pair.closeAll()
 +		v.flag.done()
 +	}
 +	return len(victims)
@@ -776,10 +928,10 @@ index 0000000..626a8df
 +}
 diff --git a/app/usergate/usergate_test.go b/app/usergate/usergate_test.go
 new file mode 100644
-index 0000000..78fdea7
+index 0000000..d6172fc
 --- /dev/null
 +++ b/app/usergate/usergate_test.go
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,517 @@
 +package usergate
 +
 +import (
@@ -794,6 +946,7 @@ index 0000000..78fdea7
 +	"github.com/xtls/xray-core/common/protocol"
 +	"github.com/xtls/xray-core/common/session"
 +	"github.com/xtls/xray-core/transport"
++	"github.com/xtls/xray-core/transport/pipe"
 +)
 +
 +// 大于 burst 的单次 MultiBuffer 在低限速下必须正常完成，绝不能死锁。
@@ -1179,4 +1332,120 @@ index 0000000..78fdea7
 +	if remaining != 0 {
 +		t.Fatalf("expected activeLinks map empty, got %d keys", remaining)
 +	}
++}
++
++type fakeOuterStatWriter struct {
++	bytes int64
++	inner buf.Writer
++}
++
++func (w *fakeOuterStatWriter) WriteMultiBuffer(mb buf.MultiBuffer) error {
++	w.bytes += int64(mb.Len())
++	return w.inner.WriteMultiBuffer(mb)
++}
++
++func (w *fakeOuterStatWriter) Close() error { return w.inner.(interface{ Close() error }).Close() }
++func (w *fakeOuterStatWriter) Interrupt()   { w.inner.(interface{ Interrupt() }).Interrupt() }
++
++// 回归测试：LimitPair 绝不能包装 inbound.Reader / outbound.Reader（必须保持原始 *pipe.Reader），
++// 否则 mux XUDP 关闭时 s.input.(*pipe.Reader).ReturnAnError(io.EOF) / Recover() 会导致整个进程 panic；
++// 同时必须保持外层 SizeStatWriter 完整、在 rate>0 时禁用 splice、且 KickUser 同步中断上下行。
++func TestLimitPairPreservesPipeReadersAndOuterStatWriter(t *testing.T) {
++	mg := &mockTrackerGate{rate: 0}
++	Install(mg)
++	defer Install(nil)
++
++	wrapStat := func(w buf.Writer, fn func(buf.Writer) buf.Writer) buf.Writer {
++		if sw, ok := w.(*fakeOuterStatWriter); ok {
++			sw.inner = fn(sw.inner)
++			return sw
++		}
++		return fn(w)
++	}
++
++	inSess := &session.Inbound{
++		Tag:           "node-xudp",
++		Source:        net.TCPDestination(net.ParseAddress("10.0.2.1"), 44321),
++		User:          &protocol.MemoryUser{Email: "7.xudp-user"},
++		CanSpliceCopy: 2,
++	}
++	ctx := session.ContextWithInbound(context.Background(), inSess)
++
++	upR, upW := pipe.New()
++	downR, downW := pipe.New()
++	upStat := &fakeOuterStatWriter{inner: upW}
++	downStat := &fakeOuterStatWriter{inner: downW}
++	inbound := &transport.Link{Reader: downR, Writer: upStat}
++	outbound := &transport.Link{Reader: upR, Writer: downStat}
++
++	before := ActiveConns()
++	done := LimitPair(ctx, inbound, outbound, wrapStat)
++	defer done()
++
++	// 1) inbound.Reader 与 outbound.Reader 必须仍为原始 *pipe.Reader（模拟 mux/session.go:190,193）
++	inPipeR, ok := inbound.Reader.(*pipe.Reader)
++	if !ok {
++		t.Fatalf("inbound.Reader must remain *pipe.Reader, got %T", inbound.Reader)
++	}
++	if _, ok := outbound.Reader.(*pipe.Reader); !ok {
++		t.Fatalf("outbound.Reader must remain *pipe.Reader, got %T", outbound.Reader)
++	}
++	inPipeR.ReturnAnError(io.EOF)
++	if err := inPipeR.Recover(); err != io.EOF {
++		t.Fatalf("expected Recover() to return io.EOF, got %v", err)
++	}
++
++	// 2) 外层 *fakeOuterStatWriter 必须保留，且 rate=0 时不得破坏 CanSpliceCopy
++	if _, ok := inbound.Writer.(*fakeOuterStatWriter); !ok {
++		t.Fatalf("inbound.Writer must remain *fakeOuterStatWriter, got %T", inbound.Writer)
++	}
++	if _, ok := outbound.Writer.(*fakeOuterStatWriter); !ok {
++		t.Fatalf("outbound.Writer must remain *fakeOuterStatWriter, got %T", outbound.Writer)
++	}
++	if inSess.CanSpliceCopy != 2 {
++		t.Fatalf("rate=0 should preserve CanSpliceCopy=2, got %d", inSess.CanSpliceCopy)
++	}
++
++	// 3) 上下行写入均正常通过并计入外层统计
++	if err := inbound.Writer.WriteMultiBuffer(makeBuf(1024)); err != nil {
++		t.Fatalf("uplink write failed: %v", err)
++	}
++	if err := outbound.Writer.WriteMultiBuffer(makeBuf(2048)); err != nil {
++		t.Fatalf("downlink write failed: %v", err)
++	}
++	if upStat.bytes != 1024 || downStat.bytes != 2048 {
++		t.Fatalf("unexpected stat bytes: up=%d down=%d", upStat.bytes, downStat.bytes)
++	}
++
++	// 4) KickUser 必须同时中断双向管道并回收计数
++	if kicked := KickUser("node-xudp", "7.xudp-user"); kicked != 1 {
++		t.Fatalf("expected KickUser=1, got %d", kicked)
++	}
++	if _, err := inPipeR.ReadMultiBuffer(); err == nil {
++		t.Fatal("expected kicked inbound.Reader to fail")
++	}
++	if ActiveConns() != before {
++		t.Fatalf("ActiveConns mismatch after kick: got %d want %d", ActiveConns(), before)
++	}
++
++	// 5) 当 rate > 0 时，必须设置 CanSpliceCopy=3 防止绕过限速桶
++	mg.rate = 64 * 1024
++	inSessLimited := &session.Inbound{
++		Tag:           "node-xudp",
++		Source:        net.TCPDestination(net.ParseAddress("10.0.2.2"), 44322),
++		User:          &protocol.MemoryUser{Email: "8.limited"},
++		CanSpliceCopy: 2,
++	}
++	r1, w1 := pipe.New()
++	r2, w2 := pipe.New()
++	done2 := LimitPair(
++		session.ContextWithInbound(context.Background(), inSessLimited),
++		&transport.Link{Reader: r2, Writer: w1},
++		&transport.Link{Reader: r1, Writer: w2},
++		wrapStat,
++	)
++	if inSessLimited.CanSpliceCopy != 3 {
++		t.Fatalf("rate>0 must disable splice (CanSpliceCopy=3), got %d", inSessLimited.CanSpliceCopy)
++	}
++	done2()
 +}

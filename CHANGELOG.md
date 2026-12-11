@@ -12,6 +12,19 @@
 
 ---
 
+## [v0.5.2] - 2026-12-11
+
+### Fixed (P0 Hotfix) — 根治客户端开启 Mux/XUDP 导致的进程级 Panic 与优化 Linux 零拷贝计费
+- **根治 `common/mux.(*Session).Close` 强类型断言引发的进程级 Panic**（[`third_party/xray/patches/0001-usergate.patch`](third_party/xray/patches/0001-usergate.patch)）：
+  - **根因**：此前 `DefaultDispatcher.Dispatch` 调用 `usergate.Limit(ctx, inbound)` 将 `inbound.Reader` 替换为 `*usergate.countReader`，而 Xray 上游在关闭 Mux XUDP 会话时（`common/mux/session.go:190,193`）对 `s.input.(*pipe.Reader)` 执行强制类型断言，导致任意开启 Mux + UDP（XUDP）的客户端在会话关闭/切换时触发 `panic: interface conversion: buf.Reader is *usergate.countReader, not *pipe.Reader` 并终止整个 `velum` 进程。
+  - **修复**：新增 `usergate.LimitPair(ctx, inbound, outbound, wrapStatWriter)` 专供 `DefaultDispatcher.Dispatch` 使用——**只包装 `inbound.Writer`（上行）与 `outbound.Writer`（下行），绝不替换 `inbound.Reader` 或 `outbound.Reader`**，两者永久保持原始 `*pipe.Reader`，与 Xray 上游 `getLink()` 仅包装 Writer 的架构不变量完全一致；同步将 `activeLinks` 升级为双向链接对，`KickUser`/`KickNode` 同时中断上下行管道。
+- **附带保护 Linux VLESS-Vision 零拷贝 `splice` 流量计费与限速生效**：
+  - `app/dispatcher/default.go` 新增 `wrapStatWriter` 将 `usergate` 写入包装插进 `*dispatcher.SizeStatWriter` 内层，确保外层保持 `*dispatcher.SizeStatWriter`，不破坏 `proxy/proxy.go:772` 的 Linux `splice` 用户流量统计；
+  - 对配置了单用户限速（`rate > 0`）的连接自动设置 `CanSpliceCopy = 3` 避免内核 `splice` 绕过令牌桶，未限速用户继续享受完整零拷贝性能。
+- **回归守卫**：在 `third_party/xray/app/usergate/usergate_test.go`（`TestLimitPairPreservesPipeReadersAndOuterStatWriter`）与 `internal/kernel/xray/hotupdate_test.go`（`TestXrayDispatchMuxXUDPCloseNoPanic`）中直接构造真实 Xray `DefaultDispatcher` + `mux.NewServerWorker` + 带 `GlobalID` 的 XUDP 会话并执行 `worker.Close()`，完整复现生产崩溃栈并在 `-race` 下验证零 panic。
+
+---
+
 ## [v0.5.1] - 2026-12-11
 
 ### Fixed — `AccessAudit v1.4.1` 看板环形图/暗黑模式布局修复 & Shadowsocks 全模式兼容修复
