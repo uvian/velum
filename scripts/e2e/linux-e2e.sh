@@ -807,11 +807,11 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
      && echo "$RULES_WITH_VER" | grep -q '"desired_version":"v0.4.9"' \
      && echo "$KEYGEN_OUT" | grep -q '"mldsa65_seed"' \
      && echo "$KEYGEN_OUT" | grep -q 'mlkem768x25519plus.native.600s.' \
-     && echo "$DOCTOR_OUT" | grep -q '"panel_ok":true' \
-     && echo "$DOCTOR_OUT" | grep -q '"healthz_ok":true'; then
+     && echo "$DOCTOR_OUT" | grep -qE '"panel_ok":[[:space:]]*true' \
+     && echo "$DOCTOR_OUT" | grep -qE '"healthz_ok":[[:space:]]*true'; then
     ok "11h v0.4.0 / AccessAudit v1.3.0 全新能力通过：集群视图 + 用户主域名归并画像 + 升级信号下发 + -keygen-pqc + -doctor"
   else
-    bad "11h v0.4.0 新能力验证异常：profile=$(echo "$PROFILE_ROOT" | head -c 160) rules_ver=$(echo "$RULES_WITH_VER" | head -c 140) doctor=$(echo "$DOCTOR_OUT" | head -c 160)"
+    bad "11h v0.4.0 新能力验证异常：profile=$(echo "$PROFILE_ROOT" | head -c 160) rules_ver=$(echo "$RULES_WITH_VER" | head -c 140) doctor=$(echo "$DOCTOR_OUT" | tr -d '\n' | head -c 240)"
   fi
 else
   skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"

@@ -43,7 +43,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.x"
+          go-version-file: go.mod
+          check-latest: true
           cache: true
 
       - name: 准备日志目录
