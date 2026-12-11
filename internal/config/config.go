@@ -21,6 +21,7 @@ type Conf struct {
 	Gate    GateConf    `mapstructure:"Gate"`
 	Audit   AuditConf   `mapstructure:"Audit"`
 	Cert    CertConf    `mapstructure:"Cert"`
+	Upgrade UpgradeConf `mapstructure:"Upgrade"`
 }
 
 type LogConf struct {
@@ -129,6 +130,14 @@ type CertConf struct {
 	ECHServerKeys   string `mapstructure:"ECHServerKeys"`   // 可选非 REALITY TLS 服务端 ECH 私钥（base64 或文件路径）
 }
 
+// UpgradeConf 控制面板下发目标版本时的特权分离自动升级触发器。
+// 节点进程本身以非 root 只读权限运行，只负责把经严格 semver 校验的目标版本号写入 TriggerFile；
+// 实际下载、SHA256 校验、-smoke 自检、二进制替换与 10 秒健康检查回滚由独立 root systemd path 单元执行。
+type UpgradeConf struct {
+	Enabled     bool   `mapstructure:"Enabled"`     // 默认 false（按需通过 install.sh --enable-auto-upgrade 开启）
+	TriggerFile string `mapstructure:"TriggerFile"` // 默认 /var/lib/xboard-core/upgrade.want
+}
+
 func defaults() *Conf {
 	return &Conf{
 		Log:    LogConf{Level: "info"},
@@ -156,6 +165,10 @@ func defaults() *Conf {
 			Dir:             "run/certs",
 			HTTPListen:      ":80",
 			RenewBeforeDays: 30,
+		},
+		Upgrade: UpgradeConf{
+			Enabled:     false,
+			TriggerFile: "/var/lib/xboard-core/upgrade.want",
 		},
 	}
 }
@@ -376,6 +389,14 @@ func (c *Conf) applyEnv() error {
 	if v := envFirst("XBOARD_CERT_ECH_SERVER_KEYS"); v != "" {
 		c.Cert.ECHServerKeys = v
 	}
+	if b, ok, err := parseEnvBool("XBOARD_AUTO_UPGRADE"); err != nil {
+		return err
+	} else if ok {
+		c.Upgrade.Enabled = b
+	}
+	if v := envFirst("XBOARD_UPGRADE_TRIGGER_FILE"); v != "" {
+		c.Upgrade.TriggerFile = v
+	}
 	return nil
 }
 
@@ -468,6 +489,9 @@ func (c *Conf) validate() error {
 	if c.Cert.RenewBeforeDays <= 0 {
 		c.Cert.RenewBeforeDays = 30
 	}
+	if strings.TrimSpace(c.Upgrade.TriggerFile) == "" {
+		c.Upgrade.TriggerFile = "/var/lib/xboard-core/upgrade.want"
+	}
 	return nil
 }
 
@@ -527,6 +551,8 @@ var aliases = map[string]string{
 	"cert.http_listen":                   "Cert.HTTPListen",
 	"cert.renew_before_days":             "Cert.RenewBeforeDays",
 	"cert.ech_server_keys":               "Cert.ECHServerKeys",
+	"upgrade.enabled":                    "Upgrade.Enabled",
+	"upgrade.trigger_file":               "Upgrade.TriggerFile",
 }
 
 func applyAliases(v *viper.Viper) {

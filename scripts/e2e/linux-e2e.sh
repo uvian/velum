@@ -263,7 +263,9 @@ grep -aiE "dialing|accepted" "$E2E/logs/socksonly.log" | tail -3
 
 say "5c. 对照：完全未打补丁的上游二进制（连代码都是纯净的）"
 if [ ! -x "$E2E/bin/xray-pristine" ]; then
-  git clone -q --depth 1 -b v26.11.9 https://github.com/XTLS/Xray-core "$E2E/xray-pristine" >>"$E2E/logs/pristine-clone.log" 2>&1
+  XRAY_VER=$(awk -F':=|\\?=' '/^XRAY_VERSION/ {gsub(/[ \t]/,"",$2); print $2; exit}' "$E2E/core/Makefile" || true)
+  XRAY_VER=${XRAY_VER:-v26.11.9}
+  git clone -q --depth 1 -b "$XRAY_VER" https://github.com/XTLS/Xray-core "$E2E/xray-pristine" >>"$E2E/logs/pristine-clone.log" 2>&1
   ( cd "$E2E/xray-pristine" && timeout 600 go build -o "$E2E/bin/xray-pristine" ./main ) >>"$E2E/logs/pristine-build.log" 2>&1
 fi
 PSRV=$((PORT_NODE+3)); PCLI=$((PORT_SOCKS+4))
@@ -733,6 +735,83 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
     ok "11f 看板一键封禁 API（add → /rules 同步 → remove）与 v0.3.0 PQC/安全 Prometheus 指标全部通过"
   else
     bad "11f 一键封禁 API 或 v0.3.0 指标异常：add=$(echo "$BR_ADD" | head -c 160) rem=$(echo "$BR_REM" | head -c 160)"
+  fi
+
+  # 11g) V1 node_type 跨协议防撞号回归守卫：造一条 code='2' 的旧 Shadowsocks 节点复现真实撞号，
+  #      验证 V2 确实撞到 shadowsocks，而 -probe -node-type vless 与 AccessAudit node_type 精确命中节点 #2（VLESS REALITY）
+  COLLIDE_ID=$(cd "$E2E/panel" && php -r '
+    require "vendor/autoload.php"; $a=require "bootstrap/app.php";
+    $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    $s = new App\Models\Server();
+    $s->fill([
+      "type" => "shadowsocks",
+      "name" => "legacy-ss-code-2",
+      "group_ids" => ["1"],
+      "host" => "127.0.0.1",
+      "port" => "18388",
+      "server_port" => 18388,
+      "show" => 0,
+      "enabled" => 1,
+      "rate" => 1,
+      "protocol_settings" => ["cipher" => "aes-128-gcm"],
+    ]);
+    $s->code = "2";
+    $s->save();
+    echo $s->id;
+  ' 2>/dev/null || true)
+  PROBE_V2=$(XBOARD_API_KEY="$TOKEN" "$E2E/bin/xboard-core" -probe -json -api-host "http://127.0.0.1:$PORT_PANEL" -node-id 2 2>/dev/null || true)
+  PROBE_V1=$(XBOARD_API_KEY="$TOKEN" "$E2E/bin/xboard-core" -probe -json -api-host "http://127.0.0.1:$PORT_PANEL" -node-id 2 -node-type vless 2>/dev/null || true)
+  # 上报一条带 node_type=vless 的审计记录，断言落库归属 node_id=2 而不是 COLLIDE_ID
+  curl -sS --max-time 10 -X POST -H "Content-Type: application/json" \
+    -d '{"records":[{"node_id":2,"user_id":'"$USER_ID"',"src_ip":"127.0.0.1","target_host":"v1-nodetype.e2e.test","target_port":443,"network":"tcp","action":"direct","hit_count":3}]}' \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/report?token=$TOKEN&node_id=2&node_type=vless" >/dev/null || true
+  ATTR_NODE=$(cd "$E2E/panel" && php -r '
+    require "vendor/autoload.php"; $a=require "bootstrap/app.php";
+    $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+    echo Illuminate\Support\Facades\DB::table("v2_access_audit_logs")->where("target_host","v1-nodetype.e2e.test")->value("node_id") ?? "";
+    Illuminate\Support\Facades\DB::table("v2_server")->where("id", '"${COLLIDE_ID:-0}"')->delete();
+  ' 2>/dev/null || true)
+  if echo "$PROBE_V2" | grep -q '"protocol":"shadowsocks"' \
+     && echo "$PROBE_V1" | grep -q '"protocol":"vless"' \
+     && echo "$PROBE_V1" | grep -q '"security":"reality"' \
+     && echo "$PROBE_V1" | grep -q '"api_mode":"v1-uniproxy"' \
+     && [ "$ATTR_NODE" = "2" ]; then
+    ok "11g V1 node_type 跨协议防撞号闭环通过：复现 code=2 撞旧 SS → -probe -node-type vless 精确命中 REALITY 且审计归属 node_id=2"
+  else
+    bad "11g V1 node_type 防撞号异常：v2=$(echo "$PROBE_V2" | head -c 140) v1=$(echo "$PROBE_V1" | head -c 160) attr_node=${ATTR_NODE:-<empty>}"
+  fi
+
+  # 11h) v0.4.0 / AccessAudit v1.3.0 新能力端到端校验：
+  #      多节点集群 stats.nodes、用户活跃列表与环形/柱状画像（host + root_domain 归并）、升级中心 desired_version 下发传播、-keygen-pqc 与 -doctor
+  STATS_V3=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/stats?hours=24&nocache=1" || true)
+  USERS_LIST=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/users?hours=24" || true)
+  PROFILE_ROOT=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/user-profile?user_id=$USER_ID&hours=24&group_by=root_domain" || true)
+  UPG_SET=$(curl -sS --max-time 10 -X POST -H "Authorization: Bearer $ADMIN_TOK" -H "Content-Type: application/json" \
+    -d '{"version":"v0.4.9"}' \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/upgrade-nodes" || true)
+  RULES_WITH_VER=$(curl -sS --max-time 10 -H "X-Xboard-Core-Version: v0.4.0" -H "X-Xboard-Core-Kernel: xray/v26.11.9" -H "X-Xboard-Core-Upgrade-Cap: enabled" \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/rules?token=$TOKEN&node_id=2" || true)
+  curl -sS --max-time 10 -X POST -H "Authorization: Bearer $ADMIN_TOK" -H "Content-Type: application/json" \
+    -d '{"version":""}' \
+    "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/upgrade-nodes" >/dev/null || true
+  KEYGEN_OUT=$("$E2E/bin/xboard-core" -keygen-pqc -json -node-match "E2E" 2>/dev/null || true)
+  DOCTOR_OUT=$("$E2E/bin/xboard-core" -doctor -json -c "$E2E/node/config2.yaml" 2>/dev/null || true)
+  if echo "$STATS_V3" | grep -q '"nodes":\[' \
+     && echo "$USERS_LIST" | grep -q "\"user_id\":${USER_ID}" \
+     && echo "$PROFILE_ROOT" | grep -q '"group_by":"root_domain"' \
+     && echo "$PROFILE_ROOT" | grep -q '"host":"e2e.test"' \
+     && echo "$UPG_SET" | grep -q '"desired_node_version":"v0.4.9"' \
+     && echo "$RULES_WITH_VER" | grep -q '"desired_version":"v0.4.9"' \
+     && echo "$KEYGEN_OUT" | grep -q '"mldsa65_seed"' \
+     && echo "$KEYGEN_OUT" | grep -q 'mlkem768x25519plus.native.600s.' \
+     && echo "$DOCTOR_OUT" | grep -q '"panel_ok":true' \
+     && echo "$DOCTOR_OUT" | grep -q '"healthz_ok":true'; then
+    ok "11h v0.4.0 / AccessAudit v1.3.0 全新能力通过：集群视图 + 用户主域名归并画像 + 升级信号下发 + -keygen-pqc + -doctor"
+  else
+    bad "11h v0.4.0 新能力验证异常：profile=$(echo "$PROFILE_ROOT" | head -c 160) rules_ver=$(echo "$RULES_WITH_VER" | head -c 140) doctor=$(echo "$DOCTOR_OUT" | head -c 160)"
   fi
 else
   skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"

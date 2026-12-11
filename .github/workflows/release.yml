@@ -24,8 +24,8 @@ jobs:
         run: |
           make vendor
           bash scripts/verify.sh
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./cmd/... ./internal/...
+          GOTOOLCHAIN="$(go env GOVERSION)" go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" -mode=binary ./bin/xboard-core
 
       - name: build multi-arch static binaries
         env:

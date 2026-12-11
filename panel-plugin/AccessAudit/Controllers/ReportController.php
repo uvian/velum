@@ -3,17 +3,15 @@
 namespace Plugin\AccessAudit\Controllers;
 
 use App\Http\Controllers\Controller;
-use App\Models\User;
-use App\Services\TelegramService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
+use Plugin\AccessAudit\Services\AlertDispatcher;
 use Plugin\AccessAudit\Services\AuditBlockRules;
 use Plugin\AccessAudit\Services\AuditConfig;
 use Plugin\AccessAudit\Services\AuditRuleMatcher;
+use Plugin\AccessAudit\Services\ReleaseUpgradeService;
 
 class ReportController extends Controller
 {
@@ -22,13 +20,24 @@ class ReportController extends Controller
     private const MAX_UINT32 = 4294967295;
 
     /**
-     * 向 xboard-core 下发规范化后的主动封禁规则（支持 ETag / 304 Not Modified）。
+     * 向 xboard-core 下发规范化后的主动封禁规则与可选目标升级版本（支持 ETag / 304 Not Modified）。
      */
     public function rules(Request $request): JsonResponse|Response
     {
+        $authedNodeId = self::resolveAuthedNodeId($request);
+        self::captureNodeMeta($request, $authedNodeId);
+
         $cfg = AuditConfig::all();
         $rules = AuditBlockRules::compile($cfg);
-        $etag = AuditBlockRules::etag($rules);
+        $desiredVersion = trim((string) ($cfg['desired_node_version'] ?? ''));
+        if (!ReleaseUpgradeService::isValidSemverTag($desiredVersion)) {
+            $desiredVersion = '';
+        }
+
+        $baseEtag = AuditBlockRules::etag($rules);
+        $etag = $desiredVersion === ''
+            ? $baseEtag
+            : '"' . sha1($baseEtag . '|ver=' . $desiredVersion) . '"';
 
         $inm = trim((string) $request->header('If-None-Match', ''));
         if ($inm !== '' && ($inm === $etag || $inm === 'W/' . $etag)) {
@@ -41,6 +50,7 @@ class ReportController extends Controller
             ->json([
                 'rules' => $rules,
                 'count' => count($rules),
+                'desired_version' => $desiredVersion,
                 'etag' => trim($etag, '"'),
             ])
             ->header('ETag', $etag)
@@ -53,6 +63,9 @@ class ReportController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        $authedNodeId = self::resolveAuthedNodeId($request);
+        self::captureNodeMeta($request, $authedNodeId);
+
         $cfg = AuditConfig::all();
         if (!AuditConfig::toBool($cfg['enabled'] ?? true, true)) {
             return response()->json(['data' => ['accepted' => 0, 'flagged' => 0, 'disabled' => true]]);
@@ -69,26 +82,9 @@ class ReportController extends Controller
             return response()->json(['data' => ['accepted' => 0, 'flagged' => 0]]);
         }
 
-        $node = $request->attributes->get('node_info');
-        $authedNodeId = is_object($node) && isset($node->id) ? (int) $node->id : 0;
-
-        // 当节点显式携带 node_type（用于绕开 Xboard 历史迁移 code 与新节点 id 跨协议撞号）时，
-        // 按 (node_id, node_type) 精确定位真实节点 ID，确保审计日志归属正确。
-        $reqNodeType = trim((string) $request->input('node_type', ''));
-        $reqNodeId = $request->input('node_id');
-        if ($reqNodeType !== '' && $reqNodeId !== null && $reqNodeId !== '' && class_exists(\App\Services\ServerService::class)) {
-            try {
-                $resolved = \App\Services\ServerService::getServer($reqNodeId, $reqNodeType);
-                if (is_object($resolved) && isset($resolved->id)) {
-                    $authedNodeId = (int) $resolved->id;
-                }
-            } catch (\Throwable) {
-                // 回退到 server.v2 中间件原解析结果
-            }
-        }
-
         $matcher = new AuditRuleMatcher((string) ($cfg['violation_rules'] ?? ''));
-        $alertTg = AuditConfig::toBool($cfg['alert_telegram'] ?? false, false);
+        $hasAlertChannel = AuditConfig::toBool($cfg['alert_telegram'] ?? false, false)
+            || trim((string) ($cfg['alert_webhook_url'] ?? '')) !== '';
         $now = time();
 
         $rows = [];
@@ -104,7 +100,7 @@ class ReportController extends Controller
                 continue;
             }
 
-            // 单节点鉴权强制绑定到 server.v2 认证出的真实 node_id，防止跨节点伪造
+            // 单节点鉴权强制绑定到认证出的真实 node_id，防止跨节点伪造
             if ($authedNodeId > 0) {
                 $nodeId = self::clampUint32($authedNodeId);
             } else {
@@ -138,7 +134,7 @@ class ReportController extends Controller
                 'created_at' => $now,
             ];
 
-            if ($isFlagged && $alertTg) {
+            if ($isFlagged && $hasAlertChannel) {
                 $flaggedAlerts[] = [
                     'user_id' => $uid,
                     'node_id' => $nodeId,
@@ -162,10 +158,10 @@ class ReportController extends Controller
         }, 3);
 
         if (!empty($flaggedAlerts)) {
-            // 在响应返回给节点之后异步发送 Telegram 告警，避免慢网络阻塞节点上报或引发重试重复入库
+            // 在响应返回给节点之后异步发送 Telegram/Webhook 告警，避免慢网络阻塞节点上报或引发重试重复入库
             $alerts = array_slice($flaggedAlerts, 0, 10);
-            app()->terminating(function () use ($alerts): void {
-                $this->dispatchTelegramAlerts($alerts);
+            app()->terminating(static function () use ($alerts, $cfg): void {
+                AlertDispatcher::dispatch($alerts, $cfg);
             });
         }
 
@@ -174,6 +170,47 @@ class ReportController extends Controller
                 'accepted' => count($rows),
                 'flagged' => count($flaggedAlerts),
             ],
+        ]);
+    }
+
+    private static function resolveAuthedNodeId(Request $request): int
+    {
+        $node = $request->attributes->get('node_info');
+        $authedNodeId = is_object($node) && isset($node->id) ? (int) $node->id : 0;
+
+        // 当节点显式携带 node_type（用于绕开 Xboard 历史迁移 code 与新节点 id 跨协议撞号）时，
+        // 按 (node_id, node_type) 精确定位真实节点 ID，确保审计日志与心跳元信息归属正确。
+        $reqNodeType = trim((string) $request->input('node_type', ''));
+        $reqNodeId = $request->input('node_id');
+        if ($reqNodeType !== '' && $reqNodeId !== null && $reqNodeId !== '' && class_exists(\App\Services\ServerService::class)) {
+            try {
+                $resolved = \App\Services\ServerService::getServer($reqNodeId, $reqNodeType);
+                if (is_object($resolved) && isset($resolved->id)) {
+                    $authedNodeId = (int) $resolved->id;
+                }
+            } catch (\Throwable) {
+            }
+        }
+        return $authedNodeId;
+    }
+
+    private static function captureNodeMeta(Request $request, int $nodeId): void
+    {
+        if ($nodeId <= 0) {
+            return;
+        }
+        $ver = trim((string) $request->header('X-Xboard-Core-Version', ''));
+        $kern = trim((string) $request->header('X-Xboard-Core-Kernel', ''));
+        $proto = trim((string) $request->header('X-Xboard-Core-Protocol', ''));
+        $cap = trim((string) $request->header('X-Xboard-Core-Upgrade-Cap', ''));
+        if ($ver === '' && $kern === '' && $proto === '') {
+            return;
+        }
+        ReleaseUpgradeService::recordNodeMeta($nodeId, [
+            'agent_version' => $ver,
+            'kernel' => $kern,
+            'protocol' => $proto,
+            'upgrade_cap' => $cap,
         ]);
     }
 
@@ -243,54 +280,5 @@ class ReportController extends Controller
             return mb_strcut($s, 0, $maxBytes, 'UTF-8');
         }
         return substr($s, 0, $maxBytes);
-    }
-
-    /**
-     * 通过 Xboard 已有 TelegramService 推送违规告警（同用户同域名 10 分钟去重，批量查邮箱，单条异常隔离）。
-     *
-     * @param array<int, array{user_id:int, node_id:int, host:string, port:int, rule:string, hits:int}> $alerts
-     */
-    private function dispatchTelegramAlerts(array $alerts): void
-    {
-        if (!class_exists(TelegramService::class)) {
-            return;
-        }
-
-        $uids = array_values(array_unique(array_column($alerts, 'user_id')));
-        $emails = [];
-        try {
-            $emails = User::query()
-                ->whereIn('id', $uids)
-                ->pluck('email', 'id')
-                ->all();
-        } catch (\Throwable $e) {
-            Log::warning('AccessAudit: failed to batch-load user emails for alert: ' . $e->getMessage());
-        }
-
-        $tg = new TelegramService();
-        foreach ($alerts as $a) {
-            $dedupKey = sprintf('access_audit:tg:%d:%s', $a['user_id'], md5($a['host']));
-            if (!Cache::add($dedupKey, 1, 600)) {
-                continue;
-            }
-            $email = $emails[$a['user_id']] ?? ('UID#' . $a['user_id']);
-            $msg = sprintf(
-                "⚠️ <b>违规访问审计告警</b>\n用户：%s (ID: %d)\n节点：#%d\n目标：%s:%d（命中 %d 次）\n规则：%s",
-                htmlspecialchars((string) $email, ENT_QUOTES, 'UTF-8'),
-                $a['user_id'],
-                $a['node_id'],
-                htmlspecialchars($a['host'], ENT_QUOTES, 'UTF-8'),
-                $a['port'],
-                $a['hits'],
-                htmlspecialchars($a['rule'], ENT_QUOTES, 'UTF-8')
-            );
-            try {
-                $tg->sendMessageWithAdmin($msg);
-            } catch (\Throwable $e) {
-                // 发送失败时释放去重锁，允许下次重试，且不中断其余告警
-                Cache::forget($dedupKey);
-                Log::warning('AccessAudit: Telegram alert failed: ' . $e->getMessage());
-            }
-        }
     }
 }

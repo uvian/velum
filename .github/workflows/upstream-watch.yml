@@ -1,18 +1,27 @@
 name: upstream-watch
 
-# 每周自动检查 XTLS/Xray-core 是否有新 Release；
-# 若有新版本则运行 scripts/bump-xray.sh 与全量验证：
-#   - 补丁平滑应用且全部测试通过 -> 自动提交升级 PR；
-#   - 补丁冲突或单测失败 -> 记录失败并自动创建告警 Issue 提示人工 rebase。
+# 每日自动强跟踪上游 XTLS/Xray-core 与 cedar2025/Xboard：
+# 1) Xray-core：仅跟踪正式稳定 Release（跳过 Pre-release/Draft），默认经过 72 小时稳定期观察（紧急 CVE 可手动 force=true 立即跟进）；
+#    自动运行 bump-xray.sh + verify.sh + govulncheck + 敏感集成面兼容性评估报告，全部通过后提审 PR 并触发完整真面板/真客户端 E2E，
+#    绝不未经安全稳定评估直接发版。
+# 2) Xboard：监控官方节点契约关键文件（ServerService / ServerV2 / Server / UniProxyController / ClashMeta）变更，提前预警兼容性漂移。
 on:
   schedule:
-    - cron: "0 3 * * 1"
+    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       xray_version:
-        description: "指定要升级到的 Xray-core tag（留空则自动探测最新 Release）"
+        description: "指定要升级到的 Xray-core 稳定版 tag（留空则自动探测最新正式 Release）"
         required: false
         default: ""
+      min_age_hours:
+        description: "稳定期观察小时数（默认 72；填 0 可针对紧急 CVE 立即跟进）"
+        required: false
+        default: "72"
+      force:
+        description: "跳过稳定期等待强制评估并提 PR（true/false）"
+        required: false
+        default: "false"
 
 permissions:
   contents: write
@@ -29,38 +38,71 @@ jobs:
         with:
           go-version: "1.27.x"
 
-      - name: Detect latest Xray-core release
+      - name: Detect latest stable Xray-core release (with maturity soak gate)
         id: ver
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_VER: ${{ github.event.inputs.xray_version }}
+          MIN_AGE_HOURS: ${{ github.event.inputs.min_age_hours || '72' }}
+          FORCE_BUMP: ${{ github.event.inputs.force || 'false' }}
         run: |
           CURRENT="$(awk -F':=|\\?=' '/^XRAY_VERSION/ {gsub(/[ \t]/,"",$2); print $2; exit}' Makefile)"
-          WANT="${INPUT_VER}"
-          if [[ -z "$WANT" ]]; then
-            WANT="$(gh api repos/XTLS/Xray-core/releases/latest --jq '.tag_name')"
+          if [[ -n "$INPUT_VER" ]]; then
+            REL_JSON="$(gh api "repos/XTLS/Xray-core/releases/tags/${INPUT_VER}")"
+          else
+            # 严格过滤：只选非 draft、非 prerelease 且符合 ^vX.Y.Z$ 的最新正式稳定版
+            REL_JSON="$(gh api "repos/XTLS/Xray-core/releases?per_page=15" --jq '[.[] | select(.draft == false and .prerelease == false and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))] | .[0]')"
           fi
+          WANT="$(printf '%s' "$REL_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin) or {}; print(d.get("tag_name",""))')"
+          PUB_AT="$(printf '%s' "$REL_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin) or {}; print(d.get("published_at",""))')"
           if [[ ! "$WANT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "invalid Xray-core tag format: $WANT" >&2
+            echo "invalid or missing stable Xray-core tag: $WANT" >&2
             exit 1
           fi
+          AGE_HOURS="$(python3 - "$PUB_AT" <<'PY'
+          import datetime, sys
+          raw = sys.argv[1].strip()
+          if not raw:
+              print(9999)
+              sys.exit(0)
+          dt = datetime.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+          age = (datetime.datetime.now(datetime.timezone.utc) - dt).total_seconds() / 3600.0
+          print(int(age))
+          PY
+          )"
           echo "current=${CURRENT}" >> "$GITHUB_OUTPUT"
           echo "latest=${WANT}" >> "$GITHUB_OUTPUT"
-          if [[ "$CURRENT" != "$WANT" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "Current=${CURRENT} Latest=${WANT}"
+          echo "age_hours=${AGE_HOURS}" >> "$GITHUB_OUTPUT"
+          echo "published_at=${PUB_AT}" >> "$GITHUB_OUTPUT"
+          echo "Current=${CURRENT} Latest=${WANT} Published=${PUB_AT} Age=${AGE_HOURS}h MinAge=${MIN_AGE_HOURS}h Force=${FORCE_BUMP}"
 
-      - name: Bump Xray-core & run full verify
+          if [[ "$CURRENT" == "$WANT" ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$FORCE_BUMP" != "true" && "$AGE_HOURS" -lt "${MIN_AGE_HOURS:-72}" ]]; then
+            echo "New release ${WANT} is only ${AGE_HOURS}h old (< ${MIN_AGE_HOURS}h stability soak window); deferring bump."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install govulncheck security gate
+        if: steps.ver.outputs.changed == 'true'
+        run: |
+          GOTOOLCHAIN="$(go env GOVERSION)" go install golang.org/x/vuln/cmd/govulncheck@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Bump Xray-core, run full verify & compatibility/security evaluation
         if: steps.ver.outputs.changed == 'true'
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LATEST_VER: ${{ steps.ver.outputs.latest }}
         run: |
-          bash scripts/bump-xray.sh "$LATEST_VER"
+          bash scripts/bump-xray.sh "$LATEST_VER" /tmp/xray-eval-report.md
+          cat /tmp/xray-eval-report.md
 
-      - name: Open upgrade PR
+      - name: Open or update review PR with evaluation report
         if: steps.ver.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -78,14 +120,18 @@ jobs:
           fi
           git commit -m "chore(xray): bump Xray-core to ${LATEST_VER}"
           git push -f origin "$BRANCH"
-          BODY="$(printf '自动检测到上游 `XTLS/Xray-core` 发布 `%s`（当前 `%s`）。\n\n- 已自动应用 `0001-usergate.patch` 与 `0001-compat-x25519.patch`\n- 已通过 `scripts/verify.sh` 全量校验（gofmt / vet / race test / smoke / 补丁幂等）\n- 请等本 PR 的 `e2e` 流水线绿灯后合并。' "$LATEST_VER" "$CURRENT_VER")"
-          gh pr create \
-            --base main \
-            --head "$BRANCH" \
-            --title "chore(xray): bump Xray-core to ${LATEST_VER}" \
-            --body "$BODY" || true
+          EXISTING_PR="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$EXISTING_PR" ]]; then
+            gh pr edit "$EXISTING_PR" --body-file /tmp/xray-eval-report.md || true
+          else
+            gh pr create \
+              --base main \
+              --head "$BRANCH" \
+              --title "chore(xray): bump Xray-core to ${LATEST_VER} (安全与兼容性评估通过)" \
+              --body-file /tmp/xray-eval-report.md || true
+          fi
 
-      - name: Open alert issue on bump failure
+      - name: Open alert issue on bump or security gate failure
         if: failure() && steps.ver.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -93,6 +139,44 @@ jobs:
           CURRENT_VER: ${{ steps.ver.outputs.current }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          TITLE="chore(xray): 自动升级 Xray-core ${LATEST_VER} 失败，需人工 rebase 补丁"
-          BODY="$(printf '尝试将 Xray-core 从 `%s` 升级到 `%s` 时失败（可能存在补丁冲突或单测回归）。\n\n请查看流水线日志：%s' "$CURRENT_VER" "$LATEST_VER" "$RUN_URL")"
-          gh issue create --title "$TITLE" --body "$BODY" || true
+          TITLE="chore(xray): 自动升级评估 Xray-core ${LATEST_VER} 未通过，需人工复核"
+          EXISTING_ISSUE="$(gh issue list --state open --search "in:title ${LATEST_VER}" --json number --jq '.[0].number // empty')"
+          if [[ -z "$EXISTING_ISSUE" ]]; then
+            BODY="$(printf '尝试将 Xray-core 从 `%s` 升级到 `%s` 时未通过稳定性/兼容性/安全门禁（可能存在补丁冲突、REALITY 关键逻辑变更、单测回归或 govulncheck 漏洞）。\n\n流水线日志：%s' "$CURRENT_VER" "$LATEST_VER" "$RUN_URL")"
+            gh issue create --title "$TITLE" --body "$BODY" || true
+          fi
+
+  watch-xboard-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check cedar2025/Xboard node contract files for recent upstream changes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          SINCE="$(python3 -c 'import datetime; print((datetime.datetime.now(datetime.timezone.utc)-datetime.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"))')"
+          WATCH_FILES=(
+            "app/Services/ServerService.php"
+            "app/Http/Middleware/ServerV2.php"
+            "app/Http/Middleware/Server.php"
+            "app/Http/Controllers/V1/Server/UniProxyController.php"
+            "app/Protocols/ClashMeta.php"
+          )
+          ALERTS=""
+          for f in "${WATCH_FILES[@]}"; do
+            commits="$(gh api "repos/cedar2025/Xboard/commits?path=${f}&since=${SINCE}" --jq '.[] | "- " + .sha[0:7] + " " + (.commit.message | split("\n")[0])' 2>/dev/null || true)"
+            if [[ -n "$commits" ]]; then
+              ALERTS+="### \`${f}\`"$'\n'"${commits}"$'\n\n'
+            fi
+          done
+          if [[ -n "$ALERTS" ]]; then
+            echo "Detected Xboard contract changes:"
+            printf '%s\n' "$ALERTS"
+            TODAY="$(date -u +%Y-%m-%d)"
+            TITLE="upstream(xboard): 面板节点契约关键文件发生变更 (${TODAY})"
+            EXISTING="$(gh issue list --state open --search "in:title 面板节点契约关键文件发生变更" --json number --jq '.[0].number // empty')"
+            if [[ -z "$EXISTING" ]]; then
+              gh issue create --title "$TITLE" --body "$(printf '近 48 小时内上游 `cedar2025/Xboard` 修改了节点契约相关文件，请运行 `e2e.yml` 复验兼容性：\n\n%s' "$ALERTS")" || true
+            fi
+          else
+            echo "No Xboard contract file changes in last 48h."
+          fi

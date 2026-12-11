@@ -53,6 +53,19 @@
     --chart-total: 221 83% 53%;
     --chart-flagged: 347 77% 50%;
     --chart-blocked: 32 95% 44%;
+    --donut-1: #2563eb;
+    --donut-2: #0d9488;
+    --donut-3: #d97706;
+    --donut-4: #7c3aed;
+    --donut-5: #e11d48;
+    --donut-6: #0284c7;
+    --donut-7: #16a34a;
+    --donut-8: #ea580c;
+    --donut-9: #4f46e5;
+    --donut-10: #0891b2;
+    --donut-11: #9333ea;
+    --donut-12: #65a30d;
+    --donut-other: #94a3b8;
     --shadow-sm: 0 1px 2px 0 rgb(15 23 42 / 0.05);
     --shadow: 0 1px 3px 0 rgb(15 23 42 / 0.08), 0 1px 2px -1px rgb(15 23 42 / 0.06);
     --shadow-lg: 0 10px 25px -5px rgb(15 23 42 / 0.12), 0 8px 10px -6px rgb(15 23 42 / 0.08);
@@ -89,6 +102,19 @@
     --chart-total: 217 91% 65%;
     --chart-flagged: 351 95% 71%;
     --chart-blocked: 38 92% 56%;
+    --donut-1: #60a5fa;
+    --donut-2: #2dd4bf;
+    --donut-3: #fbbf24;
+    --donut-4: #a78bfa;
+    --donut-5: #fb7185;
+    --donut-6: #38bdf8;
+    --donut-7: #4ade80;
+    --donut-8: #fb923c;
+    --donut-9: #818cf8;
+    --donut-10: #22d3ee;
+    --donut-11: #c084fc;
+    --donut-12: #a3e635;
+    --donut-other: #64748b;
     --shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.35);
     --shadow: 0 1px 3px 0 rgb(0 0 0 / 0.45), 0 1px 2px -1px rgb(0 0 0 / 0.35);
     --shadow-lg: 0 10px 30px -5px rgb(0 0 0 / 0.6);
@@ -98,7 +124,7 @@
   html, body { height: 100%; }
   body {
     margin: 0;
-    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "HarmonyOS Sans SC", "MiSans", "Source Han Sans SC", "Noto Sans SC", "Microsoft YaHei", sans-serif;
     background: hsl(var(--surface));
     color: hsl(var(--foreground));
     font-size: 14px;
@@ -106,7 +132,7 @@
     -webkit-font-smoothing: antialiased;
   }
 
-  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace; }
+  .mono { font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
   .num { font-variant-numeric: tabular-nums; }
   .muted { color: hsl(var(--muted-foreground)); }
   kbd {
@@ -552,6 +578,116 @@
   .toast.toast-ok { border-color: hsl(var(--emerald) / 0.45); }
   @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 
+  /* 多节点集群 Bento 健康条（借鉴 RouteHelm 高密度卡片设计） */
+  .cluster-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(242px, 1fr));
+    gap: 10px;
+  }
+  .node-bento {
+    padding: 11px 13px;
+    border-radius: var(--radius);
+    border: 1px solid hsl(var(--border));
+    background: hsl(var(--background));
+    display: flex; flex-direction: column; gap: 7px;
+    cursor: pointer;
+    transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s, transform 0.1s;
+    text-align: left;
+  }
+  .node-bento:hover { border-color: hsl(var(--muted-foreground) / 0.45); box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+  .node-bento.is-active {
+    border-color: hsl(var(--chart-total));
+    background: hsl(var(--chart-total) / 0.06);
+    box-shadow: 0 0 0 1px hsl(var(--chart-total) / 0.25);
+  }
+  .node-bento-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; }
+  .node-bento-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .node-bento-meta { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: hsl(var(--muted-foreground)); }
+  .node-bento-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-top: 4px; border-top: 1px solid hsl(var(--border)); font-size: 11.5px; }
+  .node-bento-stat-lbl { font-size: 10.5px; color: hsl(var(--muted-foreground)); display: block; }
+
+  /* 用户访问可视化画像工作台（环形图 + 柱状图 + 归并切换） */
+  .ua-toolbar {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+    padding: 12px 20px;
+    border-top: 1px solid hsl(var(--border));
+    border-bottom: 1px solid hsl(var(--border));
+    background: hsl(var(--muted) / 0.28);
+  }
+  .ua-picker { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex: 1; min-width: 260px; }
+  .ua-summary-bar {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 820px) { .ua-summary-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .ua-mini-kpi {
+    padding: 10px 12px; border-radius: var(--radius);
+    border: 1px solid hsl(var(--border)); background: hsl(var(--background));
+  }
+  .ua-mini-kpi .lbl { font-size: 11px; color: hsl(var(--muted-foreground)); }
+  .ua-mini-kpi .val { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; margin-top: 2px; }
+  .ua-viz-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  .ua-viz-grid.mode-donut { grid-template-columns: minmax(0, 1fr); }
+  .ua-viz-grid.mode-bar { grid-template-columns: minmax(0, 1fr); }
+  @media (max-width: 1020px) { .ua-viz-grid { grid-template-columns: 1fr; } }
+
+  .donut-shell {
+    display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px; align-items: center;
+    padding: 14px; border-radius: var(--radius);
+    border: 1px solid hsl(var(--border)); background: hsl(var(--background));
+    position: relative;
+  }
+  @media (max-width: 640px) { .donut-shell { grid-template-columns: 1fr; justify-items: center; } }
+  .donut-svg { width: 220px; height: 220px; display: block; overflow: visible; }
+  .donut-arc { cursor: pointer; transition: opacity 0.15s, transform 0.15s; transform-origin: 110px 110px; }
+  .donut-arc.is-dim { opacity: 0.35; }
+  .donut-arc.is-hot { transform: scale(1.035); }
+  .donut-legend { display: flex; flex-direction: column; gap: 5px; min-width: 0; width: 100%; max-height: 248px; overflow-y: auto; padding-right: 4px; }
+  .donut-leg-row {
+    display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto;
+    align-items: center; gap: 8px;
+    padding: 4px 7px; border-radius: 6px;
+    font-size: 12px; cursor: pointer;
+    transition: background-color 0.12s;
+  }
+  .donut-leg-row:hover, .donut-leg-row.is-hot { background: hsl(var(--accent)); }
+  .donut-swatch { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
+
+  .bar-panel {
+    padding: 14px; border-radius: var(--radius);
+    border: 1px solid hsl(var(--border)); background: hsl(var(--background));
+  }
+  .hbar-list { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; padding-right: 4px; }
+  .hbar-row { display: flex; flex-direction: column; gap: 4px; }
+  .hbar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+  .hbar-track { height: 9px; border-radius: 999px; background: hsl(var(--muted)); overflow: hidden; }
+  .hbar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
+
+  .ua-meta-strip {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+    margin-top: 12px; padding-top: 12px;
+    border-top: 1px solid hsl(var(--border));
+    font-size: 12px;
+  }
+  .ua-chip-group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+  /* 升级中心弹窗 */
+  .modal.modal-xl { max-width: 760px; }
+  .upg-section {
+    padding: 13px 14px; border-radius: var(--radius);
+    border: 1px solid hsl(var(--border)); background: hsl(var(--background));
+    margin-bottom: 12px;
+  }
+  .upg-section-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .upg-code {
+    display: block; padding: 8px 10px; border-radius: 6px;
+    background: hsl(var(--muted)); border: 1px solid hsl(var(--border));
+    font-size: 11.5px; overflow-x: auto; white-space: pre;
+  }
+  .dot-amber { background: hsl(var(--amber)); box-shadow: 0 0 0 3px hsl(var(--amber) / 0.22); }
+
   /* 空状态 */
   .empty-state { padding: 36px 16px; text-align: center; color: hsl(var(--muted-foreground)); font-size: 13px; }
 
@@ -601,11 +737,11 @@
         <div style="min-width:0;">
           <h1 class="brand-title">
             <span>用户访问审计看板</span>
-            <span class="pill pill-muted">v1.2</span>
+            <span class="pill pill-muted" id="pluginVerPill">v1.3</span>
             <span class="pill pill-ok" id="credSourceBadge" style="display:none;" title="当前命中的管理员凭据来源"></span>
             <button type="button" class="pill pill-warn pill-btn" id="blockRulesBadge" style="display:none;" title="点击管理节点主动拦截规则">0 条主动拦截规则</button>
           </h1>
-          <div class="brand-sub">xboard-core 域名嗅探聚合 · 异常行为预警 · 看板一键封禁闭环</div>
+          <div class="brand-sub">多节点集群视图 · 用户访问环形/柱状画像 · 异常预警与一键升级中心</div>
         </div>
       </div>
 
@@ -620,6 +756,11 @@
           <button type="button" data-hours="24" class="active">24h</button>
           <button type="button" data-hours="168">7d</button>
         </div>
+
+        <button class="btn btn-outline btn-sm" id="btnOpenUpgrade" title="检查版本更新、一键升级插件或向节点下发无感升级">
+          <span class="dot dot-off" id="upgradeDot"></span>
+          <span>升级中心</span>
+        </button>
 
         <button class="btn btn-outline btn-sm" id="btnOpenRules" title="查看、新增或移除节点侧主动封禁规则">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m4.9 4.9 14.2 14.2"/></svg>
@@ -669,6 +810,27 @@
       </div>
       <div class="card-body" id="anomalyBody">
         <div class="anomaly-list" id="anomalyList"></div>
+      </div>
+    </section>
+
+    <!-- 多节点集群活跃视图（高密度 Bento 卡片：点击任意节点即刻联动全页筛选） -->
+    <section class="card section-gap" id="clusterCard" style="display:none;">
+      <div class="card-head" style="padding-bottom:10px;">
+        <div>
+          <h2 class="card-title">
+            <span>多节点集群状态</span>
+            <span class="pill pill-ok num" id="clusterOnlineBadge">0 在线</span>
+            <span class="pill pill-muted" id="clusterNodeFilterBadge" style="display:none;"></span>
+          </h2>
+          <p class="card-desc">实时汇总各节点上报活性、版本、内核与违规占比；点击卡片可按节点联动筛选统计、用户画像与日志</p>
+        </div>
+        <div style="display:flex; align-items:center; gap:6px;">
+          <button type="button" class="btn btn-outline btn-xs" id="btnClearClusterNode" style="display:none;">查看全部节点</button>
+          <button type="button" class="btn btn-ghost btn-xs" id="btnOpenUpgradeFromCluster">版本与集群升级</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div class="cluster-grid" id="clusterNodesGrid"></div>
       </div>
     </section>
 
@@ -739,6 +901,87 @@
         <div class="chart-wrap" id="chartContainer">
           <svg class="chart-svg" id="trendSvg" preserveAspectRatio="none"></svg>
           <div class="chart-tooltip" id="chartTooltip"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 用户访问地址聚合可视化画像（支持选择任意用户，以环形图 / 柱状图 / 双图展示，支持完整域名与主域名归并） -->
+    <section class="card section-gap" id="userAnalyticsCard">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">
+            <span>用户访问可视化画像</span>
+            <span class="pill pill-muted" id="uaSelectedBadge" style="display:none;">未选择用户</span>
+          </h2>
+          <p class="card-desc">选择任意活跃用户，以环形分布或柱状排行聚合分析其访问地址占比、分布节点与源 IP（支持主域名归并）</p>
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <div class="seg" id="uaChartModeSeg" role="group" aria-label="图表视图模式">
+            <button type="button" data-ua-mode="split" class="active">环形 + 柱状</button>
+            <button type="button" data-ua-mode="donut">环形图</button>
+            <button type="button" data-ua-mode="bar">柱状图</button>
+          </div>
+          <div class="seg" id="uaGroupBySeg" role="group" aria-label="域名归并粒度">
+            <button type="button" data-ua-group="root_domain" class="active">主域名归并</button>
+            <button type="button" data-ua-group="host">完整主机名</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ua-toolbar">
+        <div class="ua-picker">
+          <input id="uaUserSearch" type="text" placeholder="搜索用户邮箱或 UID..." style="width:190px;" />
+          <select id="uaUserSelect" aria-label="选择要分析的活跃用户" style="min-width:260px; max-width:420px; flex:1;">
+            <option value="">— 选择周期内活跃用户进行可视化分析 —</option>
+          </select>
+          <button type="button" class="btn btn-primary btn-sm" id="btnLoadUserProfile">分析画像</button>
+          <button type="button" class="btn btn-outline btn-sm" id="btnUaDrillLogs" style="display:none;">查看该用户明细</button>
+        </div>
+      </div>
+
+      <div class="card-body" style="padding-top:16px;" id="uaBody">
+        <div id="uaEmptyState" class="empty-state" style="padding:26px 16px;">
+          在上方选择一位活跃用户（或点击任意榜单/日志中的「画像」按钮），即可查看该用户的访问域名环形占比图与柱状排行图。
+        </div>
+
+        <div id="uaContent" style="display:none;">
+          <div class="ua-summary-bar">
+            <div class="ua-mini-kpi">
+              <div class="lbl">周期总访问命中</div>
+              <div class="val num" id="uaKpiHits">0</div>
+            </div>
+            <div class="ua-mini-kpi">
+              <div class="lbl">去重访问地址 / 归并数</div>
+              <div class="val num" id="uaKpiHosts">0</div>
+            </div>
+            <div class="ua-mini-kpi">
+              <div class="lbl">活跃节点数</div>
+              <div class="val num" id="uaKpiNodes">0</div>
+            </div>
+            <div class="ua-mini-kpi">
+              <div class="lbl">违规 / 拦截记录</div>
+              <div class="val num" id="uaKpiRisk">0 / 0</div>
+            </div>
+          </div>
+
+          <div class="ua-viz-grid" id="uaVizGrid">
+            <div class="donut-shell" id="uaDonutPanel">
+              <svg class="donut-svg" id="uaDonutSvg" viewBox="0 0 220 220"></svg>
+              <div class="donut-legend" id="uaDonutLegend"></div>
+            </div>
+            <div class="bar-panel" id="uaBarPanel">
+              <div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:10px;">
+                <strong style="font-size:13px;">访问地址柱状排行（Top 12）</strong>
+                <span class="muted" style="font-size:11.5px;">点击域名下钻日志，右侧可一键封禁</span>
+              </div>
+              <div class="hbar-list" id="uaBarList"></div>
+            </div>
+          </div>
+
+          <div class="ua-meta-strip">
+            <div class="ua-chip-group" id="uaNodePills"></div>
+            <div class="ua-chip-group" id="uaIpPills"></div>
+          </div>
         </div>
       </div>
     </section>
@@ -948,6 +1191,92 @@
   </div>
 </div>
 
+<!-- 版本与一键升级中心弹窗 -->
+<div class="modal-backdrop" id="upgradeModal" role="dialog" aria-modal="true" aria-labelledby="upgradeModalTitle">
+  <div class="card modal modal-xl">
+    <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:10px; flex-wrap:wrap;">
+      <div>
+        <h3 id="upgradeModalTitle" style="margin:0;">版本与一键升级中心</h3>
+        <div class="muted" style="font-size:12px; margin-top:2px;">仅跟踪评估通过的官方稳定 Release（强制 SHA-256 校验 · 自动备份与健康检查回滚）</div>
+      </div>
+      <div style="display:flex; gap:6px;">
+        <button type="button" class="btn btn-outline btn-xs" id="btnCheckRelease">检查最新稳定版</button>
+        <button type="button" class="btn btn-outline btn-xs" id="btnTestAlert">测试告警推送</button>
+      </div>
+    </div>
+
+    <div style="overflow-y:auto; padding-right:2px;">
+      <!-- 1) 面板插件升级 -->
+      <div class="upg-section">
+        <div class="upg-section-head">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong>面板插件（AccessAudit）</strong>
+            <span class="pill pill-muted num" id="upgCurPluginVer">当前 -</span>
+            <span class="pill pill-ok num" id="upgLatestTag">最新 -</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px;">
+            <a class="btn btn-ghost btn-xs" id="upgReleaseLink" href="https://github.com/uvian/xboard-core/releases" target="_blank" rel="noopener">查看 Release</a>
+            <button type="button" class="btn btn-primary btn-xs" id="btnUpgradePlugin">一键升级面板插件</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px;" id="upgPluginHint">升级前自动校验 SHA256SUMS.txt、防护 Zip Slip 并将旧版备份至 storage 目录。</div>
+        <div id="upgPluginFallback" style="display:none; margin-top:8px;"></div>
+      </div>
+
+      <!-- 2) 后端节点无感升级 -->
+      <div class="upg-section">
+        <div class="upg-section-head">
+          <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+            <strong>后端节点集群（xboard-core）</strong>
+            <span class="pill pill-warn num" id="upgDesiredBadge" style="display:none;">目标版本: -</span>
+          </div>
+          <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
+            <input id="upgTargetVerInput" type="text" placeholder="如 v0.4.0" class="mono" style="width:110px; height:28px; font-size:12px;" />
+            <button type="button" class="btn btn-primary btn-xs" id="btnDispatchNodeUpgrade">下发全集群无感升级</button>
+            <button type="button" class="btn btn-outline btn-xs" id="btnClearNodeUpgrade">清除目标</button>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px; margin-bottom:8px;">
+          开启了特权分离守卫（<code>--enable-auto-upgrade</code>）的节点会在下个同步周期自动拉取对应稳定版、执行 SHA-256 与 <code>-smoke</code> 预检并平滑重启，若 10 秒内健康检查失败则自动回滚。
+        </div>
+        <div style="max-height:190px; overflow-y:auto; border:1px solid hsl(var(--border)); border-radius:6px;">
+          <table>
+            <thead>
+              <tr>
+                <th>节点</th>
+                <th>当前版本</th>
+                <th>内核 / 协议</th>
+                <th>无感升级守卫</th>
+                <th>状态</th>
+              </tr>
+            </thead>
+            <tbody id="upgNodesBody">
+              <tr><td colspan="5" class="empty-state" style="padding:16px;">暂无节点心跳数据</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div style="margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <span class="muted" style="font-size:11.5px;">尚未开启守卫的节点可执行一键开启命令（或手动 <code>--upgrade</code>）：</span>
+          <button type="button" class="btn btn-outline btn-xs" id="btnCopyArmCmd">复制开启无感升级命令</button>
+        </div>
+      </div>
+
+      <!-- 3) 告警通道状态 -->
+      <div class="upg-section" style="margin-bottom:0;">
+        <div class="upg-section-head" style="margin-bottom:4px;">
+          <strong>告警推送通道</strong>
+          <span class="muted" style="font-size:11.5px;" id="upgAlertStatus">-</span>
+        </div>
+        <div class="muted" style="font-size:12px;">支持 Telegram Bot 与企业微信 / 飞书 / Discord / Bark / 通用 Webhook（可在 Xboard 插件配置中填写地址后点击右上角「测试告警推送」）。</div>
+      </div>
+    </div>
+
+    <div class="modal-actions">
+      <button type="button" class="btn btn-outline btn-sm" data-close-modal="upgradeModal">关闭</button>
+    </div>
+  </div>
+</div>
+
 <!-- Toast 通知栈 -->
 <div class="toast-stack" id="toastStack"></div>
 
@@ -955,6 +1284,7 @@
 const API_BASE = '/api/v2/plugin/access-audit/admin';
 let curPage = 1;
 let curHours = 24;
+let curNodeId = 0;
 let pageSize = 50;
 let autoTimer = null;
 let lastTimeline = [];
@@ -965,6 +1295,14 @@ let pendingBlockHost = '';
 let compiledBlockSet = new Set();
 let rulesCache = { editable: [], inherited: [], compiled: [], count: 0 };
 const chartSeriesVisible = { total: true, flagged: true, blocked: true };
+
+// 用户可视化画像与升级中心状态
+let uaSelectedUid = 0;
+let uaChartMode = 'split'; // 'split' | 'donut' | 'bar'
+let uaGroupBy = 'root_domain'; // 'root_domain' | 'host'
+let uaUsersCache = [];
+let lastUserProfile = null;
+let lastUpgradeStatus = null;
 
 /* ---------------- 主题同步（与 Xboard 后台 vite-ui-theme 完全一致） ---------------- */
 function getEffectiveDark() {
@@ -983,6 +1321,7 @@ function applyThemeUI() {
   document.getElementById('icoSun').style.display = isDark ? 'block' : 'none';
   document.getElementById('icoMoon').style.display = isDark ? 'none' : 'block';
   if (lastTimeline.length) renderTrendChart(lastTimeline);
+  if (lastUserProfile) renderUserProfileCharts(lastUserProfile);
 }
 
 function toggleTheme() {
@@ -1152,7 +1491,7 @@ function clearManualTokenIfMatches(failedToken) {
 }
 
 function closeAllModals() {
-  for (const id of ['purgeModal', 'blockModal', 'rulesModal']) {
+  for (const id of ['purgeModal', 'blockModal', 'rulesModal', 'upgradeModal']) {
     const el = document.getElementById(id);
     if (el) el.classList.remove('open');
   }
@@ -1454,6 +1793,7 @@ function applyRulesState(data) {
   updateBlockRulesBadge(rulesCache.count || compiledBlockSet.size);
   renderRulesModalList();
   if (lastStatsData) renderTopHosts(lastStatsData.top_hosts || []);
+  if (lastUserProfile) renderUserProfileCharts(lastUserProfile);
   if (lastLogsData.length) renderLogsRows(lastLogsData);
 }
 
@@ -1616,6 +1956,452 @@ function buildFilterQuery(page) {
   return p.toString();
 }
 
+function fmtAgo(ts) {
+  if (!ts) return '无心跳';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - Number(ts));
+  if (diff < 60) return `${diff}s 前`;
+  if (diff < 3600) return `${Math.floor(diff / 60)}m 前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h 前`;
+  return `${Math.floor(diff / 86400)}d 前`;
+}
+
+function renderClusterNodes(nodes) {
+  const card = document.getElementById('clusterCard');
+  const grid = document.getElementById('clusterNodesGrid');
+  const onlineBadge = document.getElementById('clusterOnlineBadge');
+  const filterBadge = document.getElementById('clusterNodeFilterBadge');
+  const clearBtn = document.getElementById('btnClearClusterNode');
+  if (!card || !grid) return;
+
+  if (!nodes || !nodes.length) {
+    card.style.display = 'none';
+    grid.innerHTML = '';
+    return;
+  }
+
+  const onlineCnt = nodes.filter(n => n.status === 'online').length;
+  onlineBadge.textContent = `${onlineCnt} / ${nodes.length} 在线`;
+  onlineBadge.className = 'pill num ' + (onlineCnt > 0 ? 'pill-ok' : 'pill-warn');
+
+  if (curNodeId > 0) {
+    const matched = nodes.find(n => Number(n.node_id) === curNodeId);
+    filterBadge.textContent = `当前聚焦: ${matched ? matched.node_name : ('Node #' + curNodeId)}`;
+    filterBadge.style.display = 'inline-flex';
+    clearBtn.style.display = 'inline-flex';
+  } else {
+    filterBadge.style.display = 'none';
+    clearBtn.style.display = 'none';
+  }
+
+  const latestTag = lastUpgradeStatus?.latest_release?.ok ? String(lastUpgradeStatus.latest_release.tag_name || '') : '';
+  grid.innerHTML = nodes.map(n => {
+    const nid = Number(n.node_id) || 0;
+    const isActive = curNodeId === nid;
+    const dotCls = n.status === 'online' ? 'dot-live' : (n.status === 'idle' ? 'dot-amber' : 'dot-off');
+    const ver = n.agent_version ? (n.agent_version.startsWith('v') ? n.agent_version : 'v' + n.agent_version) : '';
+    const isOutdated = !!(ver && latestTag && ver !== latestTag);
+    const protoTag = n.protocol || (n.server_type ? `${n.server_type}${n.port ? '/' + n.port : ''}` : '');
+    const violRate = Number(n.violation_rate || 0);
+    return `<button type="button" class="node-bento ${isActive ? 'is-active' : ''}" data-select-cluster-node="${nid}">
+      <div class="node-bento-top">
+        <div class="node-bento-name">
+          <span class="dot ${dotCls}"></span>
+          <span class="truncate">${esc(n.node_name || ('Node #' + nid))}</span>
+          <span class="muted mono" style="font-size:11px; font-weight:400;">#${nid}</span>
+        </div>
+        <span class="muted num" style="font-size:11px; white-space:nowrap;">${esc(fmtAgo(n.last_seen_at))}</span>
+      </div>
+      <div class="node-bento-meta">
+        ${protoTag ? `<span class="pill pill-muted mono" style="font-size:10.5px;">${esc(protoTag)}</span>` : ''}
+        ${ver ? `<span class="pill ${isOutdated ? 'pill-warn' : 'pill-ok'} mono" style="font-size:10.5px;">${esc(ver)}${isOutdated ? ' ↑' : ''}</span>` : ''}
+        ${n.upgrade_cap === 'enabled' ? '<span class="pill pill-ok" style="font-size:10px;">无感升级</span>' : ''}
+      </div>
+      <div class="node-bento-stats num">
+        <div><span class="node-bento-stat-lbl">访问命中</span><strong>${fmtNum(n.total_hits)}</strong></div>
+        <div><span class="node-bento-stat-lbl">活跃用户</span><strong>${fmtNum(n.active_users)}</strong></div>
+        <div><span class="node-bento-stat-lbl">违规 / 占比</span><strong style="${Number(n.flagged_rows) > 0 ? 'color:hsl(var(--rose));' : ''}">${fmtNum(n.flagged_rows)} (${violRate.toFixed(1)}%)</strong></div>
+      </div>
+    </button>`;
+  }).join('');
+  card.style.display = 'block';
+}
+
+/* ---------------- 用户访问可视化画像（环形图 + 柱状图） ---------------- */
+const DONUT_COLORS = [
+  'var(--donut-1)', 'var(--donut-2)', 'var(--donut-3)', 'var(--donut-4)',
+  'var(--donut-5)', 'var(--donut-6)', 'var(--donut-7)', 'var(--donut-8)',
+  'var(--donut-9)', 'var(--donut-10)', 'var(--donut-11)', 'var(--donut-12)',
+];
+
+function applyUaChartMode() {
+  const grid = document.getElementById('uaVizGrid');
+  const donutP = document.getElementById('uaDonutPanel');
+  const barP = document.getElementById('uaBarPanel');
+  if (!grid || !donutP || !barP) return;
+  grid.classList.remove('mode-donut', 'mode-bar');
+  if (uaChartMode === 'donut') {
+    grid.classList.add('mode-donut');
+    donutP.style.display = 'grid';
+    barP.style.display = 'none';
+  } else if (uaChartMode === 'bar') {
+    grid.classList.add('mode-bar');
+    donutP.style.display = 'none';
+    barP.style.display = 'block';
+  } else {
+    donutP.style.display = 'grid';
+    barP.style.display = 'block';
+  }
+  document.querySelectorAll('#uaChartModeSeg button').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-ua-mode') === uaChartMode);
+  });
+  document.querySelectorAll('#uaGroupBySeg button').forEach(b => {
+    b.classList.toggle('active', b.getAttribute('data-ua-group') === uaGroupBy);
+  });
+}
+
+function populateUserSelect(list) {
+  const sel = document.getElementById('uaUserSelect');
+  if (!sel) return;
+  const kw = (document.getElementById('uaUserSearch')?.value || '').trim().toLowerCase();
+  const filtered = (list || []).filter(u => {
+    if (!kw) return true;
+    const email = String(u.user_email || '').toLowerCase();
+    return email.includes(kw) || String(u.user_id).includes(kw);
+  });
+  const opts = ['<option value="">— 选择周期内活跃用户进行可视化分析 —</option>'];
+  for (const u of filtered) {
+    const uid = Number(u.user_id) || 0;
+    const label = `${u.user_email || ('UID #' + uid)} (#${uid}) · ${fmtNum(u.total_hits)} 次 · ${fmtNum(u.distinct_hosts)} 域名${Number(u.flagged_rows) > 0 ? ' · 违规 ' + u.flagged_rows : ''}`;
+    opts.push(`<option value="${uid}" ${uid === uaSelectedUid ? 'selected' : ''}>${esc(label)}</option>`);
+  }
+  sel.innerHTML = opts.join('');
+}
+
+async function loadActiveUsers(autoPickFirst = false) {
+  const qs = `?hours=${curHours}${curNodeId > 0 ? '&node_id=' + curNodeId : ''}&limit=100`;
+  const res = await apiGet('/users' + qs);
+  uaUsersCache = res.data || [];
+  populateUserSelect(uaUsersCache);
+  if (autoPickFirst && !uaSelectedUid && uaUsersCache.length > 0) {
+    uaSelectedUid = Number(uaUsersCache[0].user_id) || 0;
+    populateUserSelect(uaUsersCache);
+    if (uaSelectedUid > 0) {
+      await loadUserProfile(uaSelectedUid, false);
+    }
+  } else if (uaSelectedUid > 0) {
+    await loadUserProfile(uaSelectedUid, false);
+  }
+}
+
+async function loadUserProfile(uid, scrollIntoView = false) {
+  const targetUid = Number(uid) || 0;
+  if (targetUid <= 0) return;
+  uaSelectedUid = targetUid;
+  const sel = document.getElementById('uaUserSelect');
+  if (sel) {
+    if (![...sel.options].some(o => Number(o.value) === targetUid)) {
+      const opt = document.createElement('option');
+      opt.value = String(targetUid);
+      opt.textContent = `UID #${targetUid}`;
+      sel.appendChild(opt);
+    }
+    sel.value = String(targetUid);
+  }
+  if (scrollIntoView) {
+    document.getElementById('userAnalyticsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+  const qs = `?user_id=${targetUid}&hours=${curHours}&group_by=${encodeURIComponent(uaGroupBy)}${curNodeId > 0 ? '&node_id=' + curNodeId : ''}`;
+  const res = await apiGet('/user-profile' + qs);
+  const data = res.data || null;
+  lastUserProfile = data;
+  renderUserProfileCharts(data);
+}
+
+function renderUserProfileCharts(d) {
+  const emptyEl = document.getElementById('uaEmptyState');
+  const contentEl = document.getElementById('uaContent');
+  const badge = document.getElementById('uaSelectedBadge');
+  const drillBtn = document.getElementById('btnUaDrillLogs');
+  if (!d || !d.summary || Number(d.summary.total_hits || 0) === 0) {
+    emptyEl.style.display = 'block';
+    emptyEl.textContent = d && d.user ? `用户 ${d.user.email || ('UID #' + d.user.user_id)} 在当前统计周期内暂无访问记录。` : '在上方选择一位活跃用户进行可视化分析。';
+    contentEl.style.display = 'none';
+    if (badge) badge.style.display = 'none';
+    if (drillBtn) drillBtn.style.display = 'none';
+    return;
+  }
+
+  emptyEl.style.display = 'none';
+  contentEl.style.display = 'block';
+  if (badge) {
+    badge.textContent = `${d.user.email || ('UID #' + d.user.user_id)} (#${d.user.user_id})`;
+    badge.style.display = 'inline-flex';
+  }
+  if (drillBtn) drillBtn.style.display = 'inline-flex';
+
+  const s = d.summary;
+  document.getElementById('uaKpiHits').textContent = fmtNum(s.total_hits);
+  document.getElementById('uaKpiHosts').textContent = uaGroupBy === 'root_domain'
+    ? `${fmtNum(s.distinct_groups)} 域 / ${fmtNum(s.distinct_hosts)} 主机`
+    : fmtNum(s.distinct_hosts);
+  document.getElementById('uaKpiNodes').textContent = fmtNum(s.active_nodes);
+  const riskEl = document.getElementById('uaKpiRisk');
+  riskEl.textContent = `${fmtNum(s.flagged_rows)} / ${fmtNum(s.blocked_rows)}`;
+  riskEl.style.color = (Number(s.flagged_rows) > 0) ? 'hsl(var(--rose))' : '';
+
+  const slices = (d.top_hosts || []).map((item, idx) => ({
+    host: item.host,
+    hits: Number(item.hits || 0),
+    share_pct: Number(item.share_pct || 0),
+    is_flagged: !!item.is_flagged,
+    blocked_hits: Number(item.blocked_hits || 0),
+    sub_hosts: Number(item.sub_hosts || 1),
+    color: DONUT_COLORS[idx % DONUT_COLORS.length],
+    isOther: false,
+  }));
+  if (d.other && Number(d.other.hits || 0) > 0) {
+    slices.push({
+      host: d.other.host,
+      hits: Number(d.other.hits || 0),
+      share_pct: Number(d.other.share_pct || 0),
+      is_flagged: false,
+      blocked_hits: 0,
+      sub_hosts: Number(d.other.count || 0),
+      color: 'var(--donut-other)',
+      isOther: true,
+    });
+  }
+
+  renderUserDonut(slices, Number(s.total_hits || 0));
+  renderUserBar(d.top_hosts || [], slices);
+  applyUaChartMode();
+
+  // 活跃节点分布与近期源 IP
+  const nd = d.node_distribution || [];
+  document.getElementById('uaNodePills').innerHTML = '<span class="muted" style="font-size:11.5px;">活跃节点：</span>' + (
+    nd.length
+      ? nd.map(n => `<button type="button" class="pill pill-muted pill-btn" data-select-cluster-node="${Number(n.node_id)}">${esc(n.node_name || ('Node #' + n.node_id))} · <strong class="num">${fmtNum(n.hits)}</strong></button>`).join('')
+      : '<span class="muted">-</span>'
+  );
+  const ips = d.recent_ips || [];
+  document.getElementById('uaIpPills').innerHTML = '<span class="muted" style="font-size:11.5px;">源 IP (/64)：</span>' + (
+    ips.length
+      ? ips.slice(0, 6).map(ip => `<span class="pill pill-muted mono" style="font-size:11px;">${esc(ip.src_ip)} (${fmtNum(ip.hits)})</span>`).join('')
+      : '<span class="muted">-</span>'
+  );
+}
+
+function renderUserDonut(slices, totalHits) {
+  const svg = document.getElementById('uaDonutSvg');
+  const legend = document.getElementById('uaDonutLegend');
+  if (!svg || !legend) return;
+
+  const cx = 110, cy = 110, r = 82, sw = 28;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  let arcsHtml = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="hsl(var(--muted))" stroke-width="${sw}"/>`;
+
+  slices.forEach((sl, idx) => {
+    const frac = totalHits > 0 ? sl.hits / totalHits : 0;
+    const len = Math.max(frac > 0 ? 2 : 0, frac * circ);
+    const gap = slices.length > 1 ? Math.min(2.2, len * 0.25) : 0;
+    const dashLen = Math.max(0.8, len - gap);
+    arcsHtml += `<circle class="donut-arc" data-slice-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
+      stroke="${sl.color}" stroke-width="${sw}"
+      stroke-dasharray="${dashLen.toFixed(2)} ${(circ - dashLen).toFixed(2)}"
+      stroke-dashoffset="${(-offset).toFixed(2)}"
+      transform="rotate(-90 ${cx} ${cy})"/>`;
+    offset += len;
+  });
+
+  arcsHtml += `
+    <text id="uaDonutCenterVal" x="${cx}" y="${cy - 4}" text-anchor="middle" fill="hsl(var(--foreground))" font-size="22" font-weight="700" class="num">${esc(fmtNum(totalHits))}</text>
+    <text id="uaDonutCenterSub" x="${cx}" y="${cy + 16}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="11.5">总访问命中</text>
+    <text id="uaDonutCenterHost" x="${cx}" y="${cy + 34}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="10.5"></text>
+  `;
+  svg.innerHTML = arcsHtml;
+
+  legend.innerHTML = slices.map((sl, idx) => {
+    const clickAttr = sl.isOther ? '' : `data-filter-host="${esc(sl.host)}"`;
+    const blkBtn = sl.isOther ? '' : (
+      isHostBlocked(sl.host)
+        ? '<span class="pill pill-warn" style="font-size:10px;">已封禁</span>'
+        : `<button type="button" class="btn btn-danger-outline btn-xs" data-block-host="${esc(sl.host)}">封禁</button>`
+    );
+    return `<div class="donut-leg-row" data-slice-idx="${idx}" ${clickAttr}>
+      <span class="donut-swatch" style="background:${sl.color};"></span>
+      <span class="mono truncate" title="${esc(sl.host)}">${esc(sl.host)}${sl.is_flagged ? ' ⚠' : ''}</span>
+      <span class="num muted" style="white-space:nowrap;">${sl.share_pct.toFixed(1)}% (${fmtNum(sl.hits)})</span>
+      ${blkBtn}
+    </div>`;
+  }).join('');
+
+  const setHot = (idx) => {
+    const cVal = svg.getElementById('uaDonutCenterVal');
+    const cSub = svg.getElementById('uaDonutCenterSub');
+    const cHost = svg.getElementById('uaDonutCenterHost');
+    svg.querySelectorAll('.donut-arc').forEach(a => {
+      const ai = Number(a.getAttribute('data-slice-idx'));
+      a.classList.toggle('is-hot', idx !== null && ai === idx);
+      a.classList.toggle('is-dim', idx !== null && ai !== idx);
+    });
+    legend.querySelectorAll('.donut-leg-row').forEach(rEl => {
+      const ri = Number(rEl.getAttribute('data-slice-idx'));
+      rEl.classList.toggle('is-hot', idx !== null && ri === idx);
+    });
+    if (idx === null || !slices[idx]) {
+      if (cVal) cVal.textContent = fmtNum(totalHits);
+      if (cSub) cSub.textContent = '总访问命中';
+      if (cHost) cHost.textContent = '';
+    } else {
+      const sl = slices[idx];
+      if (cVal) cVal.textContent = sl.share_pct.toFixed(1) + '%';
+      if (cSub) cSub.textContent = `${fmtNum(sl.hits)} 次命中`;
+      if (cHost) cHost.textContent = sl.host.length > 22 ? sl.host.slice(0, 21) + '…' : sl.host;
+    }
+  };
+
+  svg.querySelectorAll('.donut-arc').forEach(arc => {
+    const idx = Number(arc.getAttribute('data-slice-idx'));
+    arc.addEventListener('mouseenter', () => setHot(idx));
+    arc.addEventListener('mouseleave', () => setHot(null));
+    arc.addEventListener('click', () => {
+      const sl = slices[idx];
+      if (sl && !sl.isOther) {
+        document.getElementById('fUid').value = String(uaSelectedUid);
+        document.getElementById('fHost').value = sl.host;
+        searchLogs(1).catch(() => {});
+        document.getElementById('logsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }
+    });
+  });
+  legend.querySelectorAll('.donut-leg-row').forEach(row => {
+    const idx = Number(row.getAttribute('data-slice-idx'));
+    row.addEventListener('mouseenter', () => setHot(idx));
+    row.addEventListener('mouseleave', () => setHot(null));
+  });
+}
+
+function renderUserBar(topHosts, slices) {
+  const listEl = document.getElementById('uaBarList');
+  if (!listEl) return;
+  if (!topHosts.length) {
+    listEl.innerHTML = '<div class="empty-state" style="padding:18px;">暂无域名排行</div>';
+    return;
+  }
+  const maxHits = topHosts.reduce((m, x) => Math.max(m, Number(x.hits || 0)), 1);
+  listEl.innerHTML = topHosts.map((h, i) => {
+    const hits = Number(h.hits || 0);
+    const pctW = Math.max(3, Math.round((hits / maxHits) * 100));
+    const color = slices[i] ? slices[i].color : 'hsl(var(--chart-total))';
+    const alreadyInRules = isHostBlocked(h.host);
+    const btn = alreadyInRules
+      ? '<button type="button" class="pill pill-warn pill-btn" data-open-rules="1">已封禁</button>'
+      : `<button type="button" class="btn btn-danger-outline btn-xs" data-block-host="${esc(h.host)}">封禁</button>`;
+    return `<div class="hbar-row">
+      <div class="hbar-head">
+        <div style="display:flex; align-items:center; gap:6px; min-width:0;">
+          <span class="rank-idx num">${i + 1}</span>
+          <span class="clickable mono truncate" data-filter-host="${esc(h.host)}">${esc(h.host)}</span>
+          ${h.is_flagged ? '<span class="pill pill-danger">违规</span>' : ''}
+          ${Number(h.blocked_hits) > 0 ? '<span class="pill pill-warn">拦截</span>' : ''}
+        </div>
+        <div style="display:flex; align-items:center; gap:8px; white-space:nowrap;" class="num">
+          <span class="muted">${Number(h.share_pct || 0).toFixed(1)}%</span>
+          <strong>${fmtNum(hits)} 次</strong>
+          ${btn}
+        </div>
+      </div>
+      <div class="hbar-track"><div class="hbar-fill" style="width:${pctW}%; background:${color};"></div></div>
+    </div>`;
+  }).join('');
+}
+
+/* ---------------- 版本与一键升级中心 ---------------- */
+async function loadUpgradeStatus(forceRefresh = false) {
+  const res = await apiGet('/upgrade-status' + (forceRefresh ? '?refresh=1' : ''));
+  const d = res.data || {};
+  lastUpgradeStatus = d;
+
+  const pluginVer = d.plugin_version || '1.3.0';
+  document.getElementById('pluginVerPill').textContent = 'v' + pluginVer;
+  document.getElementById('upgCurPluginVer').textContent = `当前 v${pluginVer}`;
+
+  const rel = d.latest_release || {};
+  const latestEl = document.getElementById('upgLatestTag');
+  const dot = document.getElementById('upgradeDot');
+  const targetInput = document.getElementById('upgTargetVerInput');
+  const link = document.getElementById('upgReleaseLink');
+
+  if (rel.ok && rel.tag_name) {
+    latestEl.textContent = `最新稳定版 ${rel.tag_name}`;
+    latestEl.className = 'pill pill-ok num';
+    if (link && rel.html_url) link.href = rel.html_url;
+    if (targetInput && !targetInput.value) targetInput.value = rel.tag_name;
+    const anyOutdated = (d.nodes || []).some(n => {
+      const nv = n.agent_version ? (n.agent_version.startsWith('v') ? n.agent_version : 'v' + n.agent_version) : '';
+      return nv && nv !== rel.tag_name;
+    });
+    if (dot) dot.className = 'dot ' + (anyOutdated ? 'dot-amber' : 'dot-live');
+  } else {
+    latestEl.textContent = rel.error ? `检查失败: ${rel.error}` : '未获取到最新 Release';
+    latestEl.className = 'pill pill-warn';
+    if (dot) dot.className = 'dot dot-off';
+  }
+
+  const hintEl = document.getElementById('upgPluginHint');
+  if (!d.plugin_writable || !d.zip_supported) {
+    hintEl.textContent = !d.zip_supported
+      ? '提示：当前 PHP 未启用 zip 扩展，点击一键升级将给出离线命令与下载链接。'
+      : '提示：当前插件目录为只读权限（如容器挂载），点击一键升级将给出手动更新命令与下载链接。';
+  } else {
+    hintEl.textContent = '目录可写且 ZipArchive 就绪：点击「一键升级面板插件」将自动验证 SHA256SUMS.txt、备份旧版并原地升级。';
+  }
+
+  const desiredBadge = document.getElementById('upgDesiredBadge');
+  if (d.desired_node_version) {
+    desiredBadge.textContent = `已下发目标: ${d.desired_node_version}`;
+    desiredBadge.style.display = 'inline-flex';
+  } else {
+    desiredBadge.style.display = 'none';
+  }
+
+  const tbody = document.getElementById('upgNodesBody');
+  const nodes = d.nodes || [];
+  tbody.innerHTML = nodes.length
+    ? nodes.map(n => {
+        const ver = n.agent_version ? (n.agent_version.startsWith('v') ? n.agent_version : 'v' + n.agent_version) : '旧版 / 未知';
+        const capHtml = n.upgrade_cap === 'enabled'
+          ? '<span class="pill pill-ok">已开启</span>'
+          : '<span class="pill pill-muted">未开启</span>';
+        const stHtml = n.status === 'online'
+          ? '<span class="pill pill-ok">在线</span>'
+          : (n.status === 'idle' ? '<span class="pill pill-warn">空闲</span>' : '<span class="pill pill-muted">离线</span>');
+        return `<tr>
+          <td><strong>${esc(n.node_name)}</strong> <span class="muted mono">#${Number(n.node_id)}</span></td>
+          <td class="mono">${esc(ver)}</td>
+          <td class="mono" style="font-size:11.5px;">${esc([n.kernel, n.protocol].filter(Boolean).join(' · ') || '-')}</td>
+          <td>${capHtml}</td>
+          <td>${stHtml} <span class="muted" style="font-size:11px;">${esc(fmtAgo(n.last_seen_at))}</span></td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="5" class="empty-state" style="padding:16px;">暂无节点心跳数据（节点升级到 v0.4.0+ 后自动上报版本与内核信息）</td></tr>';
+
+  const ch = d.alert_channels || {};
+  document.getElementById('upgAlertStatus').textContent =
+    `Telegram: ${ch.telegram ? '已开启' : '未开启'} · Webhook: ${ch.webhook_configured ? ('已配置 (' + ch.webhook_type + ')') : '未配置'}`;
+
+  if (lastStatsData && lastStatsData.nodes) {
+    renderClusterNodes(lastStatsData.nodes);
+  }
+}
+
+function openUpgradeModal() {
+  document.getElementById('upgradeModal').classList.add('open');
+  document.getElementById('upgPluginFallback').style.display = 'none';
+  loadUpgradeStatus(false).catch(e => { if (e.message !== 'unauthorized') toast('获取版本信息失败: ' + e.message, 'err'); });
+}
+
 function renderAnomalyAlerts(alerts) {
   const card = document.getElementById('anomalyCard');
   const list = document.getElementById('anomalyList');
@@ -1637,7 +2423,10 @@ function renderAnomalyAlerts(alerts) {
         <span class="muted mono" style="font-size:11.5px;">#${uid}</span>
         ${reasonsHtml}
       </div>
-      <button type="button" class="btn btn-outline btn-xs" data-drill-uid="${uid}">下钻排查</button>
+      <div style="display:flex; gap:6px;">
+        <button type="button" class="btn btn-outline btn-xs" data-profile-uid="${uid}">环形画像</button>
+        <button type="button" class="btn btn-outline btn-xs" data-drill-uid="${uid}">下钻日志</button>
+      </div>
     </div>`;
   }).join('');
   card.style.display = 'block';
@@ -1676,11 +2465,15 @@ function renderTopHosts(th) {
 }
 
 async function loadStats(forceFresh = false) {
-  const qs = `?hours=${curHours}${forceFresh ? '&nocache=1' : ''}`;
+  const qs = `?hours=${curHours}${curNodeId > 0 ? '&node_id=' + curNodeId : ''}${forceFresh ? '&nocache=1' : ''}`;
   const res = await apiGet('/stats' + qs);
   const d = res.data || {};
   lastStatsData = d;
   const s = d.summary || {};
+
+  if (d.plugin_version) {
+    document.getElementById('pluginVerPill').textContent = 'v' + d.plugin_version;
+  }
 
   const rows = Number(s.total_rows || 0);
   const hits = Number(s.total_hits || 0);
@@ -1690,7 +2483,7 @@ async function loadStats(forceFresh = false) {
   const blockRuleCount = Number(d.active_block_rules || 0);
 
   document.getElementById('kpiRows').textContent = fmtNum(rows);
-  document.getElementById('kpiRowsSub').textContent = `最近 ${curHours === 168 ? '7 天' : curHours + ' 小时'}入库行数`;
+  document.getElementById('kpiRowsSub').textContent = `最近 ${curHours === 168 ? '7 天' : curHours + ' 小时'}入库行数${curNodeId > 0 ? ' (节点 #' + curNodeId + ')' : ''}`;
   document.getElementById('kpiHits').textContent = fmtNum(hits);
   document.getElementById('kpiUsers').textContent = fmtNum(users);
   document.getElementById('kpiFlagged').textContent = fmtNum(flagged);
@@ -1707,6 +2500,7 @@ async function loadStats(forceFresh = false) {
 
   updateBlockRulesBadge(blockRuleCount);
   renderAnomalyAlerts(d.anomaly_alerts || []);
+  renderClusterNodes(d.nodes || []);
 
   const bucketSec = Number(d.bucket_seconds || 3600);
   const granLabel = bucketSec <= 900 ? '每 15 分钟' : (bucketSec <= 3600 ? '每小时' : '每 6 小时');
@@ -1726,10 +2520,12 @@ async function loadStats(forceFresh = false) {
             <span class="rank-idx num">${i + 1}</span>
             <span class="clickable truncate" data-filter-uid="${uid}">${esc(u.user_email || ('UID #' + uid))}</span>
             <span class="muted mono" style="font-size:11px;">#${uid}</span>
+            ${Number(u.node_count) >= 2 ? `<span class="pill pill-warn">跨 ${Number(u.node_count)} 节点</span>` : ''}
           </div>
           <div class="rank-meta num">
             <span class="pill pill-danger">${fmtNum(recs)} 条违规</span>
             <span>${fmtNum(u.flagged_hits)} 次</span>
+            <button type="button" class="btn btn-outline btn-xs" data-profile-uid="${uid}">画像</button>
           </div>
           <div class="rank-bar-track"><div class="rank-bar-fill" style="width:${pct}%;"></div></div>
         </div>`;
@@ -1772,6 +2568,7 @@ function renderLogsRows(list) {
           <td>
             <span class="clickable" data-filter-uid="${uid}">${esc(r.user_email || ('UID #' + uid))}</span>
             <span class="muted mono" style="font-size:11px; margin-left:4px;">#${uid}</span>
+            <button type="button" class="btn btn-ghost btn-xs" style="height:20px; padding:0 5px; margin-left:2px;" data-profile-uid="${uid}" title="查看该用户的环形/柱状访问画像">画像</button>
           </td>
           <td style="white-space:nowrap;">${esc(r.node_name || ('Node #' + r.node_id))}</td>
           <td class="mono" style="font-size:12px; white-space:nowrap;">
@@ -1855,7 +2652,16 @@ function stopAutoRefresh() {
 }
 
 async function refreshAll(forceFresh = false) {
-  await Promise.all([loadStats(forceFresh), loadBlockRules(), searchLogs(curPage)]);
+  await Promise.all([loadStats(forceFresh), loadBlockRules(), loadActiveUsers(false), searchLogs(curPage)]);
+}
+
+function selectClusterNode(nodeId) {
+  const nid = Number(nodeId) || 0;
+  curNodeId = (curNodeId === nid) ? 0 : nid;
+  document.getElementById('fNode').value = curNodeId > 0 ? String(curNodeId) : '';
+  Promise.all([loadStats(false), loadActiveUsers(false), searchLogs(1)]).catch(e => {
+    if (e.message !== 'unauthorized') toast('节点筛选失败: ' + e.message, 'err');
+  });
 }
 
 function applyTriage(mode) {
@@ -2021,16 +2827,53 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  const profileEl = e.target.closest('[data-profile-uid]');
+  if (profileEl) {
+    e.stopPropagation();
+    loadUserProfile(profileEl.getAttribute('data-profile-uid'), true).catch(err => {
+      if (err.message !== 'unauthorized') toast('加载用户画像失败: ' + err.message, 'err');
+    });
+    return;
+  }
+
+  const clusterNodeEl = e.target.closest('[data-select-cluster-node]');
+  if (clusterNodeEl) {
+    e.stopPropagation();
+    selectClusterNode(clusterNodeEl.getAttribute('data-select-cluster-node'));
+    return;
+  }
+
+  const uaModeBtn = e.target.closest('#uaChartModeSeg button[data-ua-mode]');
+  if (uaModeBtn) {
+    uaChartMode = uaModeBtn.getAttribute('data-ua-mode') || 'split';
+    applyUaChartMode();
+    return;
+  }
+
+  const uaGroupBtn = e.target.closest('#uaGroupBySeg button[data-ua-group]');
+  if (uaGroupBtn) {
+    uaGroupBy = uaGroupBtn.getAttribute('data-ua-group') || 'root_domain';
+    applyUaChartMode();
+    if (uaSelectedUid > 0) {
+      loadUserProfile(uaSelectedUid, false).catch(err => {
+        if (err.message !== 'unauthorized') toast('切换归并粒度失败: ' + err.message, 'err');
+      });
+    }
+    return;
+  }
+
   const hourBtn = e.target.closest('#hoursSeg button[data-hours]');
   if (hourBtn) {
     curHours = Number(hourBtn.getAttribute('data-hours')) || 24;
     document.querySelectorAll('#hoursSeg button').forEach(b => b.classList.toggle('active', b === hourBtn));
-    loadStats(false).catch(err => { if (err.message !== 'unauthorized') toast('加载统计失败: ' + err.message, 'err'); });
+    Promise.all([loadStats(false), loadActiveUsers(false)]).catch(err => {
+      if (err.message !== 'unauthorized') toast('加载统计失败: ' + err.message, 'err');
+    });
   }
 });
 
 // 弹窗遮罩点击关闭
-for (const id of ['purgeModal', 'blockModal', 'rulesModal']) {
+for (const id of ['purgeModal', 'blockModal', 'rulesModal', 'upgradeModal']) {
   document.getElementById(id).addEventListener('click', (e) => {
     if (e.target.id === id) e.currentTarget.classList.remove('open');
   });
@@ -2050,6 +2893,120 @@ document.getElementById('btnOpenPurge').addEventListener('click', () => document
 document.getElementById('btnConfirmPurge').addEventListener('click', executePurge);
 document.getElementById('btnOpenRules').addEventListener('click', openRulesModal);
 document.getElementById('blockRulesBadge').addEventListener('click', openRulesModal);
+document.getElementById('btnOpenUpgrade').addEventListener('click', openUpgradeModal);
+document.getElementById('btnOpenUpgradeFromCluster').addEventListener('click', openUpgradeModal);
+document.getElementById('btnClearClusterNode').addEventListener('click', () => {
+  curNodeId = 0;
+  document.getElementById('fNode').value = '';
+  Promise.all([loadStats(false), loadActiveUsers(false), searchLogs(1)]).catch(() => {});
+});
+
+// 用户访问可视化画像控件
+document.getElementById('uaUserSearch').addEventListener('input', () => populateUserSelect(uaUsersCache));
+document.getElementById('uaUserSelect').addEventListener('change', (e) => {
+  const uid = Number(e.target.value) || 0;
+  if (uid > 0) loadUserProfile(uid, false).catch(err => { if (err.message !== 'unauthorized') toast('加载画像失败: ' + err.message, 'err'); });
+});
+document.getElementById('btnLoadUserProfile').addEventListener('click', () => {
+  const selUid = Number(document.getElementById('uaUserSelect').value) || 0;
+  const searchVal = document.getElementById('uaUserSearch').value.trim();
+  const uid = selUid || (/^\d+$/.test(searchVal) ? Number(searchVal) : 0);
+  if (!uid) { toast('请先选择一个活跃用户或输入 UID', 'err'); return; }
+  loadUserProfile(uid, false).catch(err => { if (err.message !== 'unauthorized') toast('加载画像失败: ' + err.message, 'err'); });
+});
+document.getElementById('btnUaDrillLogs').addEventListener('click', () => {
+  if (!uaSelectedUid) return;
+  document.getElementById('fUid').value = String(uaSelectedUid);
+  searchLogs(1).catch(() => {});
+  document.getElementById('logsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+// 升级中心动作
+document.getElementById('btnCheckRelease').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    await loadUpgradeStatus(true);
+    toast('已检查 GitHub 最新稳定版 Release');
+  } catch (err) {
+    if (err.message !== 'unauthorized') toast('检查更新失败: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btnUpgradePlugin').addEventListener('click', async (e) => {
+  const tag = lastUpgradeStatus?.latest_release?.tag_name || document.getElementById('upgTargetVerInput').value.trim();
+  if (!tag) { toast('未检测到可用目标版本，请先点击「检查最新稳定版」', 'err'); return; }
+  if (!confirm(`确认从官方 GitHub Release (${tag}) 下载、校验 SHA-256 并升级 AccessAudit 插件？升级前会自动备份当前插件。`)) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  const fb = document.getElementById('upgPluginFallback');
+  fb.style.display = 'none';
+  try {
+    const res = await apiPost('/upgrade-plugin', { version: tag });
+    toast(res.message || `插件已升级至 ${tag}`);
+    await loadUpgradeStatus(true);
+  } catch (err) {
+    if (err.message !== 'unauthorized') {
+      toast('自动升级未完成：' + err.message, 'err');
+      const url = `https://github.com/uvian/xboard-core/releases/download/${encodeURIComponent(tag)}/xboard-plugin-AccessAudit.zip`;
+      const cmd = `curl -fSL -o /tmp/xboard-plugin-AccessAudit.zip ${url} && unzip -o /tmp/xboard-plugin-AccessAudit.zip -d plugins/ && rm -f /tmp/xboard-plugin-AccessAudit.zip`;
+      fb.innerHTML = `<div class="muted" style="font-size:11.5px; margin-bottom:4px;">可直接在 Xboard 后台「插件管理」上传 <a href="${esc(url)}" target="_blank" rel="noopener">xboard-plugin-AccessAudit.zip</a>，或在面板目录执行：</div><code class="upg-code mono">${esc(cmd)}</code>`;
+      fb.style.display = 'block';
+    }
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btnDispatchNodeUpgrade').addEventListener('click', async (e) => {
+  const ver = document.getElementById('upgTargetVerInput').value.trim();
+  if (!/^v\d+\.\d+\.\d+$/.test(ver)) { toast('版本号格式必须为 vX.Y.Z（如 v0.4.0）', 'err'); return; }
+  if (!confirm(`确认向全部开启无感升级守卫的节点下发升级目标 ${ver}？`)) return;
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const res = await apiPost('/upgrade-nodes', { version: ver });
+    toast(res?.data?.message || `已下发目标版本 ${ver}`);
+    await loadUpgradeStatus(false);
+  } catch (err) {
+    if (err.message !== 'unauthorized') toast('下发失败: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btnClearNodeUpgrade').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const res = await apiPost('/upgrade-nodes', { version: '' });
+    toast(res?.data?.message || '已清除节点目标升级版本');
+    await loadUpgradeStatus(false);
+  } catch (err) {
+    if (err.message !== 'unauthorized') toast('操作失败: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById('btnCopyArmCmd').addEventListener('click', () => {
+  copyText('curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --enable-auto-upgrade');
+});
+
+document.getElementById('btnTestAlert').addEventListener('click', async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    const res = await apiPost('/test-alert', {});
+    toast(res.message || '告警测试推送成功');
+  } catch (err) {
+    if (err.message !== 'unauthorized') toast('告警测试失败: ' + err.message, 'err');
+  } finally {
+    btn.disabled = false;
+  }
+});
 
 document.getElementById('btnToggleAnomaly').addEventListener('click', (e) => {
   const body = document.getElementById('anomalyBody');
@@ -2161,6 +3118,7 @@ if (typeof ResizeObserver !== 'undefined' && chartContainerEl) {
 
 async function boot() {
   applyThemeUI();
+  applyUaChartMode();
   if (!buildCandidateOrder().length) {
     showAuth('');
     return;
@@ -2171,10 +3129,12 @@ async function boot() {
     // 未确认有效凭据前先串行探测一次 stats，避免并行触发重复的 401/403 候选回退
     if (!credentialVerified) {
       await loadStats(false);
-      await Promise.all([loadBlockRules(), searchLogs(curPage)]);
+      await Promise.all([loadBlockRules(), loadActiveUsers(true), searchLogs(curPage)]);
     } else {
-      await refreshAll(false);
+      await Promise.all([loadStats(false), loadBlockRules(), loadActiveUsers(true), searchLogs(curPage)]);
     }
+    // 后台静默检查一次稳定版 Release 状态点亮顶栏指示灯
+    loadUpgradeStatus(false).catch(() => {});
   } catch (e) {
     if (e.message !== 'unauthorized') toast('加载失败：' + e.message, 'err');
   }

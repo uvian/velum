@@ -12,6 +12,37 @@
 
 ---
 
+## [v0.4.0] - 2026-12-10
+
+### Added — 多机无感运维、诊断与后量子工具链
+- **多实例总览与零依赖全链路体检（`install.sh --status` / `xboard-core -doctor`）**：
+  - `cmd/xboard-core/doctor.go` 新增 `-doctor [-c config.yaml | -all] [-json]`，一屏核验本机全部实例的配置、面板实时拉取延迟/协议/用户数、REALITY `dest` TLS 1.3 + `X25519MLKEM768` + 证书链字节数、宿主机时钟偏移（通过面板 HTTP `Date` 头计算，零外部 NTP 依赖，防止 REALITY >90s 拒连）、BBR/qdisc 状态、本地 `/healthz` + `/metrics` 与 `sing-box` 就绪度。
+  - `scripts/install.sh --status` 输出本机全部 systemd/Docker 实例的统一状态表（状态/内存 RSS/重启次数/健康检查）并串联 `-doctor -all`。
+- **后量子密钥套装一键生成（`xboard-core -keygen-pqc`）**：
+  - `cmd/xboard-core/keygen.go` 零额外依赖使用 Go 1.27 标准库 `crypto/ecdh`、`crypto/mldsa`、`crypto/mlkem` 一键生成 REALITY X25519、`mldsa65Seed`/`pqv`、VLESS ML-KEM-768 `decryption`/`encryption` 以及可直接粘贴至 `AccessAudit` 的 `pqc_subscription_overrides` 规则（支持 `-json` 与 `-node-match`）。
+- **特权分离无感节点升级（`upgrade.enabled` + `xboard-core-updater.path`）**：
+  - 节点进程继续保持非 root 只读最小权限运行；开启 `install.sh --enable-auto-upgrade` 后，收到面板下发的严格稳定版本 `vX.Y.Z` 时仅向 `/var/lib/xboard-core/upgrade.want` 写入版本号（带 10 分钟防抖且拒绝降级与非法字符）。
+  - 独立 root systemd path 单元 `/usr/local/sbin/xboard-core-updater` 强制从官方 GitHub Release 下载、校验 `SHA256SUMS.txt`、对新二进制执行 `-smoke` 多协议预检后才备份 `.bak` 替换并重启全部实例，若 10 秒内 `/healthz` 失败则自动回滚至 `.bak`。
+- **官方 `sing-box` 按需自动安装（子进程隔离不膨胀主程序）**：
+  - `scripts/install.sh` 探测到 `hysteria` / `tuic` / `anytls` 且宿主机缺少 `sing-box` 时，自动提示下载最新稳定版官方 `SagerNet/sing-box` 并自检安装至 `/usr/local/bin/sing-box`（亦支持 `--install-singbox` 单独执行），保持主二进制零依赖膨胀。
+- **开箱即用 Prometheus Alertmanager 告警模板**：新增 [`deploy/prometheus-alerts.yml`](deploy/prometheus-alerts.yml)，覆盖进程离线、面板同步中断、0 用户、REALITY 伪装目标故障/缺 PQC、ACME 证书 14d/3d 临期、用户/节点并发限流、审计队列丢弃与重载失败等 11 条核心告警。
+
+### Added — `AccessAudit v1.3.0` 集群视图、用户可视化画像与一键升级中心
+- **多节点集群 Bento 状态视图**：节点随 `/rules` 与 `/report` 零额外请求携带 `X-Xboard-Core-{Version,Kernel,Protocol,Upgrade-Cap}` 元信息；`GET /admin/stats` 新增 `nodes` 集群列表（在线/空闲/离线、版本过期标示、协议端口、命中量、活跃用户、违规占比），看板借鉴 `routehelm` 高密度 Bento 卡片与清晰中文排版，点击节点卡片即可联动全页筛选。
+- **用户访问地址可视化画像（环形图 + 柱状图 + 主域名归并）**：
+  - 新增 `GET /admin/users`（可检索活跃用户选择器）与 `GET /admin/user-profile`（支持 `group_by=root_domain` 主域名归并与 `group_by=host` 完整主机名切换，返回 Top 12 + 其他占比、动作构成、活跃节点分布、源 IP `/64` 与用户时间轴）。
+  - 看板新增纯原生交互式 SVG **环形占比图**（悬停高亮放大并实时更新中心读数、点击扇区下钻日志）与 **水平柱状排行图**（支持「环形+柱状 / 仅环形 / 仅柱状」自由切换及一键封禁），所有榜单/异常预警/日志行均支持一键直达用户画像。
+- **跨节点异常聚合与多渠道告警推送**：`anomaly_alerts` 识别单用户跨 ≥2 台节点并发触发违规/突发并自动升级告警级别；新增 `AlertDispatcher` 支持 Telegram 与带 SSRF 内网防护的企业微信 / 飞书（含签名）/ Discord / Bark / 通用 Webhook，并在升级中心提供「测试告警推送」按钮。
+- **版本与一键升级中心（`ReleaseUpgradeService`）**：
+  - 看板内置「升级中心」弹窗，实时检测官方最新稳定版 Release，支持 **一键升级面板插件**（强制校验 `SHA256SUMS.txt` + Zip Slip & 符号链接防护 + 自动备份至 `storage/app/access-audit-backups/`；只读容器自动降级为可复制命令与下载链接）以及 **一键向节点集群下发目标升级版本**（`desired_version` 写入 `/rules` ETag 即时传播）。
+
+### Security & CI — 内核强跟踪与安全稳定发布门禁
+- **编译产物零已知漏洞清零（`govulncheck -mode=binary` 0 CVE）**：将 Go 基线升级至 `go 1.27.5` 并同步升级 `github.com/pion/dtls/v3 v3.1.16`、`golang.org/x/net v0.65.0`、`golang.org/x/crypto v0.61.0`，一举清除 `go1.27.0` 标准库与传递依赖中的 27 条已知 CVE（涵盖 HTTP/2 DoS、`crypto/tls` ECH、`crypto/x509`、DTLS 与 `openpgp`）；CI 与 `audit-xray-upgrade.sh` 升级为对最终编译二进制执行 `govulncheck -mode=binary` 强制门禁。
+- **内核强跟踪与安全评估流水线**：新增 [`scripts/audit-xray-upgrade.sh`](scripts/audit-xray-upgrade.sh) 并全面升级 `scripts/bump-xray.sh` 与 `.github/workflows/upstream-watch.yml`：每日自动跟踪 `XTLS/Xray-core` 正式稳定版（严格过滤 Pre-release/Draft + 默认 72 小时稳定期观察，紧急 CVE 可手动 `force=true` 立即跟进），自动生成敏感集成面 diff、`REALITY` 关键符号检查、`scripts/verify.sh` 与 `govulncheck -mode=binary` 评估报告并提审 PR 触发全量 E2E，**绝不未经安全稳定评估直接发版**；同步监控 `cedar2025/Xboard` 节点契约 5 个核心文件变更。
+- **E2E 回归守卫扩充至 32 项**：新增 `11g`（真面板复现 `code=2` 撞旧 Shadowsocks → 验证 `-probe -node-type vless` 与 `AccessAudit` 审计归属精确命中 REALITY 节点）与 `11h`（集群 `stats.nodes`、用户主域名归并画像、`desired_version` 升级下发传播、`-keygen-pqc` 与 `-doctor` 全链路校验）。
+
+---
+
 ## [v0.3.1] - 2026-12-10
 
 ### Added — 面板协议实时探测确认、`node_type` 跨协议防撞号与同机多端口多实例
