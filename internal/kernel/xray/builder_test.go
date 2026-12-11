@@ -404,3 +404,119 @@ func TestBuildTLSWithECHServerKeys(t *testing.T) {
 		}
 	})
 }
+
+func TestBuildShadowsocksClassicAnd2022(t *testing.T) {
+	key16 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef"))
+	key32 := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	uuid := "11111111-2222-3333-4444-555555555555"
+	us := []panel.UserInfo{{ID: 7, UUID: uuid}}
+
+	// 1) 经典 AEAD Shadowsocks：官方 Xboard 下发 server_key=null（空串），有用户与 0 用户都必须构建成功。
+	for _, cipher := range []string{"aes-128-gcm", "aes-256-gcm", "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305", "AES-256-GCM"} {
+		t.Run("classic/"+cipher, func(t *testing.T) {
+			n := &panel.NodeConfig{
+				Protocol:   "shadowsocks",
+				ListenIP:   "0.0.0.0",
+				ServerPort: 8388,
+				Cipher:     cipher,
+				ServerKey:  "",
+				TLS:        panel.SecurityNone,
+				Tag:        "node-ss-" + cipher,
+			}
+			if _, err := Build(n, us); err != nil {
+				t.Fatalf("classic %s with users failed: %v", cipher, err)
+			}
+			if _, err := Build(n, nil); err != nil {
+				t.Fatalf("classic %s with 0 users failed: %v", cipher, err)
+			}
+		})
+	}
+
+	// 2) SS-2022：验证 Xboard Helper::uuidToBase64 用户密钥派生（16B / 32B）与预编码 base64 透传。
+	t.Run("ss2022/key-derivation", func(t *testing.T) {
+		got16, err := ss2022UserKey("2022-blake3-aes-128-gcm", uuid)
+		if err != nil {
+			t.Fatalf("ss2022UserKey 128: %v", err)
+		}
+		want16 := base64.StdEncoding.EncodeToString([]byte(uuid[:16]))
+		if got16 != want16 {
+			t.Fatalf("128-gcm user key mismatch: got %q want %q", got16, want16)
+		}
+
+		got32, err := ss2022UserKey("2022-blake3-aes-256-gcm", uuid)
+		if err != nil {
+			t.Fatalf("ss2022UserKey 256: %v", err)
+		}
+		want32 := base64.StdEncoding.EncodeToString([]byte(uuid[:32]))
+		if got32 != want32 {
+			t.Fatalf("256-gcm user key mismatch: got %q want %q", got32, want32)
+		}
+
+		// 若面板已直接给合法 base64 密钥，应原样透传而非二次 base64。
+		pass16, err := ss2022UserKey("2022-blake3-aes-128-gcm", key16)
+		if err != nil || pass16 != key16 {
+			t.Fatalf("pre-encoded 16B key should pass through: got %q err=%v", pass16, err)
+		}
+	})
+
+	// 3) SS-2022 构建：128/256 有用户与 0 用户都必须成功，且 0 用户必须保持 MultiUserServerConfig。
+	for _, tc := range []struct {
+		cipher string
+		key    string
+	}{
+		{"2022-blake3-aes-128-gcm", key16},
+		{"2022-blake3-aes-256-gcm", key32},
+	} {
+		t.Run("ss2022/"+tc.cipher, func(t *testing.T) {
+			n := &panel.NodeConfig{
+				Protocol:   "shadowsocks",
+				ListenIP:   "0.0.0.0",
+				ServerPort: 8389,
+				Cipher:     tc.cipher,
+				ServerKey:  tc.key,
+				TLS:        panel.SecurityNone,
+				Tag:        "node-ss2022",
+			}
+			if _, err := Build(n, us); err != nil {
+				t.Fatalf("%s with users failed: %v", tc.cipher, err)
+			}
+			cfgZero, err := Build(n, nil)
+			if err != nil {
+				t.Fatalf("%s with 0 users failed: %v", tc.cipher, err)
+			}
+			if !strings.Contains(cfgZero.Inbound[0].ProxySettings.Type, "MultiUserServerConfig") {
+				t.Fatalf("0-user SS-2022 must use MultiUserServerConfig, got %s", cfgZero.Inbound[0].ProxySettings.Type)
+			}
+		})
+	}
+
+	// 4) 错误入参必须给出明确报错。
+	t.Run("rejects-invalid", func(t *testing.T) {
+		badCases := []struct {
+			name   string
+			cipher string
+			key    string
+			want   string
+		}{
+			{"empty cipher", "", "", "cipher required"},
+			{"unsupported stream cipher", "aes-256-cfb", "", "unsupported cipher"},
+			{"ss2022 missing server_key", "2022-blake3-aes-128-gcm", "", "server_key required"},
+			{"ss2022 wrong key length", "2022-blake3-aes-256-gcm", key16, "invalid server_key"},
+			{"ss2022 chacha multi-user unsupported", "2022-blake3-chacha20-poly1305", key32, "does not support multi-user"},
+		}
+		for _, bc := range badCases {
+			n := &panel.NodeConfig{
+				Protocol:   "shadowsocks",
+				ListenIP:   "0.0.0.0",
+				ServerPort: 8390,
+				Cipher:     bc.cipher,
+				ServerKey:  bc.key,
+				Tag:        "node-bad",
+			}
+			_, err := Build(n, us)
+			if err == nil || !strings.Contains(err.Error(), bc.want) {
+				t.Errorf("%s: want err containing %q, got %v", bc.name, bc.want, err)
+			}
+		}
+	})
+}

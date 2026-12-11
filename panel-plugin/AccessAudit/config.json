@@ -1,7 +1,7 @@
 {
     "name": "用户访问审计与 REALITY/PQC 增强",
     "code": "access_audit",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "description": "接收 Velum 节点上报的分用户网站访问日志，支持多节点集群视图、用户访问环形/柱状可视化画像、跨节点异常预警、Telegram/Webhook 多渠道告警、看板一键封禁与插件/节点一键升级中心，以及零侵入后量子订阅增强。",
     "author": "Velum",
     "type": "feature",

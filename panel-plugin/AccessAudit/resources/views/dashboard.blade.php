@@ -21,6 +21,7 @@
 <style>
   /* 严格对齐 cedar2025/xboard-admin-dist 的 shadcn/ui Slate 色彩令牌与圆角规范 */
   :root {
+    color-scheme: light;
     --header-height: 4rem;
     --background: 0 0% 100%;
     --surface: 210 40% 98%;
@@ -72,6 +73,7 @@
   }
 
   .dark {
+    color-scheme: dark;
     --background: 222.2 84% 4.9%;
     --surface: 222.2 47% 7.5%;
     --foreground: 210 40% 98%;
@@ -377,7 +379,7 @@
   .tt-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: 3px; }
 
   /* 两列洞察面板 */
-  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; align-items: start; }
   @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
 
   .rank-list { display: flex; flex-direction: column; gap: 8px; }
@@ -589,6 +591,8 @@
     border-radius: var(--radius);
     border: 1px solid hsl(var(--border));
     background: hsl(var(--background));
+    color: hsl(var(--foreground));
+    font-family: inherit;
     display: flex; flex-direction: column; gap: 7px;
     cursor: pointer;
     transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s, transform 0.1s;
@@ -627,27 +631,41 @@
   }
   .ua-mini-kpi .lbl { font-size: 11px; color: hsl(var(--muted-foreground)); }
   .ua-mini-kpi .val { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; margin-top: 2px; }
-  .ua-viz-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+  .ua-viz-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: stretch; }
   .ua-viz-grid.mode-donut { grid-template-columns: minmax(0, 1fr); }
   .ua-viz-grid.mode-bar { grid-template-columns: minmax(0, 1fr); }
-  @media (max-width: 1020px) { .ua-viz-grid { grid-template-columns: 1fr; } }
+  @media (max-width: 1080px) { .ua-viz-grid { grid-template-columns: 1fr; } }
 
   .donut-shell {
-    display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 16px; align-items: center;
-    padding: 14px; border-radius: var(--radius);
+    display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 16px; align-items: center;
+    padding: 16px; border-radius: var(--radius);
     border: 1px solid hsl(var(--border)); background: hsl(var(--background));
-    position: relative;
+    position: relative; overflow: hidden; min-height: 296px; min-width: 0;
   }
-  @media (max-width: 640px) { .donut-shell { grid-template-columns: 1fr; justify-items: center; } }
-  .donut-svg { width: 220px; height: 220px; display: block; overflow: visible; }
-  .donut-arc { cursor: pointer; transition: opacity 0.15s, transform 0.15s; transform-origin: 110px 110px; }
-  .donut-arc.is-dim { opacity: 0.35; }
-  .donut-arc.is-hot { transform: scale(1.035); }
-  .donut-legend { display: flex; flex-direction: column; gap: 5px; min-width: 0; width: 100%; max-height: 248px; overflow-y: auto; padding-right: 4px; }
+  .ua-viz-grid.mode-donut .donut-shell { grid-template-columns: 244px minmax(0, 1fr); gap: 24px; }
+  @media (max-width: 680px) {
+    .donut-shell, .ua-viz-grid.mode-donut .donut-shell { grid-template-columns: 1fr; justify-items: center; }
+  }
+  .donut-stage {
+    width: 220px; height: 220px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    margin: 0 auto; position: relative;
+  }
+  .donut-svg { width: 220px; height: 220px; display: block; overflow: hidden; }
+  /* 切勿在带 SVG transform 的元素上混用 CSS transform-origin / scale（会触发双倍原点偏移导致圆环飞出画布）；改为 stroke-width 平滑加粗 */
+  .donut-arc { cursor: pointer; transition: opacity 0.16s ease, stroke-width 0.16s ease; }
+  .donut-arc.is-dim { opacity: 0.28; }
+  .donut-arc.is-hot { stroke-width: 30; }
+  .donut-legend {
+    display: flex; flex-direction: column; gap: 5px;
+    min-width: 0; width: 100%; max-height: 262px;
+    overflow-y: auto; padding-right: 6px;
+    scrollbar-width: thin;
+  }
   .donut-leg-row {
     display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto;
     align-items: center; gap: 8px;
-    padding: 4px 7px; border-radius: 6px;
+    padding: 5px 8px; border-radius: 6px;
     font-size: 12px; cursor: pointer;
     transition: background-color 0.12s;
   }
@@ -655,13 +673,28 @@
   .donut-swatch { width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; }
 
   .bar-panel {
-    padding: 14px; border-radius: var(--radius);
+    padding: 16px; border-radius: var(--radius);
     border: 1px solid hsl(var(--border)); background: hsl(var(--background));
+    display: flex; flex-direction: column; min-height: 296px; min-width: 0;
   }
-  .hbar-list { display: flex; flex-direction: column; gap: 8px; max-height: 280px; overflow-y: auto; padding-right: 4px; }
-  .hbar-row { display: flex; flex-direction: column; gap: 4px; }
-  .hbar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
-  .hbar-track { height: 9px; border-radius: 999px; background: hsl(var(--muted)); overflow: hidden; }
+  .hbar-list {
+    display: flex; flex-direction: column; gap: 7px;
+    max-height: 236px; overflow-y: auto; padding-right: 6px;
+    scrollbar-width: thin;
+  }
+  .hbar-row {
+    display: flex; flex-direction: column; gap: 6px;
+    padding: 7px 10px; border-radius: 7px;
+    background: hsl(var(--muted) / 0.28);
+    border: 1px solid hsl(var(--border) / 0.55);
+    transition: background-color 0.14s, border-color 0.14s;
+  }
+  .hbar-row:hover, .hbar-row.is-hot {
+    background: hsl(var(--accent) / 0.72);
+    border-color: hsl(var(--muted-foreground) / 0.3);
+  }
+  .hbar-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; min-width: 0; }
+  .hbar-track { height: 7px; border-radius: 999px; background: hsl(var(--muted)); overflow: hidden; }
   .hbar-fill { height: 100%; border-radius: 999px; transition: width 0.3s ease; }
 
   .ua-meta-strip {
@@ -737,7 +770,7 @@
         <div style="min-width:0;">
           <h1 class="brand-title">
             <span>用户访问审计看板</span>
-            <span class="pill pill-muted" id="pluginVerPill">v1.3</span>
+            <span class="pill pill-muted" id="pluginVerPill">v1.4.1</span>
             <span class="pill pill-ok" id="credSourceBadge" style="display:none;" title="当前命中的管理员凭据来源"></span>
             <button type="button" class="pill pill-warn pill-btn" id="blockRulesBadge" style="display:none;" title="点击管理节点主动拦截规则">0 条主动拦截规则</button>
           </h1>
@@ -966,7 +999,9 @@
 
           <div class="ua-viz-grid" id="uaVizGrid">
             <div class="donut-shell" id="uaDonutPanel">
-              <svg class="donut-svg" id="uaDonutSvg" viewBox="0 0 220 220"></svg>
+              <div class="donut-stage">
+                <svg class="donut-svg" id="uaDonutSvg" viewBox="0 0 220 220"></svg>
+              </div>
               <div class="donut-legend" id="uaDonutLegend"></div>
             </div>
             <div class="bar-panel" id="uaBarPanel">
@@ -2196,33 +2231,42 @@ function renderUserDonut(slices, totalHits) {
   const legend = document.getElementById('uaDonutLegend');
   if (!svg || !legend) return;
 
-  const cx = 110, cy = 110, r = 82, sw = 28;
+  const cx = 110, cy = 110, r = 78, sw = 24;
   const circ = 2 * Math.PI * r;
-  let offset = 0;
-  let arcsHtml = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="hsl(var(--muted))" stroke-width="${sw}"/>`;
+  // 归一化切片弧长：保证小切片最小可见的同时总弧长严格等于圆周长，避免首尾重叠
+  const rawLens = slices.map(sl => (totalHits > 0 && sl.hits > 0) ? (sl.hits / totalHits) * circ : 0);
+  const minSlice = slices.length > 1 ? 3 : 0;
+  const clamped = rawLens.map(l => (l > 0 ? Math.max(minSlice, l) : 0));
+  const clampedSum = clamped.reduce((a, b) => a + b, 0);
+  const lens = (clampedSum > circ && clampedSum > 0)
+    ? clamped.map(l => (l / clampedSum) * circ)
+    : clamped;
 
+  let offset = 0;
+  let slicesHtml = '';
   slices.forEach((sl, idx) => {
-    const frac = totalHits > 0 ? sl.hits / totalHits : 0;
-    const len = Math.max(frac > 0 ? 2 : 0, frac * circ);
-    const gap = slices.length > 1 ? Math.min(2.2, len * 0.25) : 0;
+    const len = lens[idx] || 0;
+    if (len <= 0) return;
+    const gap = slices.length > 1 ? Math.min(2.0, len * 0.25) : 0;
     const dashLen = Math.max(0.8, len - gap);
-    arcsHtml += `<circle class="donut-arc" data-slice-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
+    slicesHtml += `<circle class="donut-arc" data-slice-idx="${idx}" cx="${cx}" cy="${cy}" r="${r}" fill="none"
       stroke="${sl.color}" stroke-width="${sw}"
       stroke-dasharray="${dashLen.toFixed(2)} ${(circ - dashLen).toFixed(2)}"
-      stroke-dashoffset="${(-offset).toFixed(2)}"
-      transform="rotate(-90 ${cx} ${cy})"/>`;
+      stroke-dashoffset="${(-offset).toFixed(2)}"/>`;
     offset += len;
   });
 
-  arcsHtml += `
+  // 在独立 <g> 上执行 -90° 旋转，子圆弧不设置任何 CSS transform / transform-origin，杜绝跨浏览器坐标偏移
+  svg.innerHTML = `
+    <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="hsl(var(--muted))" stroke-width="${sw}"/>
+    <g transform="rotate(-90 ${cx} ${cy})">${slicesHtml}</g>
     <text id="uaDonutCenterVal" x="${cx}" y="${cy - 4}" text-anchor="middle" fill="hsl(var(--foreground))" font-size="22" font-weight="700" class="num">${esc(fmtNum(totalHits))}</text>
-    <text id="uaDonutCenterSub" x="${cx}" y="${cy + 16}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="11.5">总访问命中</text>
-    <text id="uaDonutCenterHost" x="${cx}" y="${cy + 34}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="10.5"></text>
+    <text id="uaDonutCenterSub" x="${cx}" y="${cy + 15}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="11.5">总访问命中</text>
+    <text id="uaDonutCenterHost" x="${cx}" y="${cy + 32}" text-anchor="middle" fill="hsl(var(--muted-foreground))" font-size="10"></text>
   `;
-  svg.innerHTML = arcsHtml;
 
   legend.innerHTML = slices.map((sl, idx) => {
-    const clickAttr = sl.isOther ? '' : `data-filter-host="${esc(sl.host)}"`;
+    const clickAttr = sl.isOther ? '' : `data-ua-drill-host="${esc(sl.host)}"`;
     const blkBtn = sl.isOther ? '' : (
       isHostBlocked(sl.host)
         ? '<span class="pill pill-warn" style="font-size:10px;">已封禁</span>'
@@ -2249,6 +2293,10 @@ function renderUserDonut(slices, totalHits) {
       const ri = Number(rEl.getAttribute('data-slice-idx'));
       rEl.classList.toggle('is-hot', idx !== null && ri === idx);
     });
+    document.querySelectorAll('#uaBarList .hbar-row').forEach(bEl => {
+      const bi = Number(bEl.getAttribute('data-slice-idx'));
+      bEl.classList.toggle('is-hot', idx !== null && bi === idx);
+    });
     if (idx === null || !slices[idx]) {
       if (cVal) cVal.textContent = fmtNum(totalHits);
       if (cSub) cSub.textContent = '总访问命中';
@@ -2257,7 +2305,7 @@ function renderUserDonut(slices, totalHits) {
       const sl = slices[idx];
       if (cVal) cVal.textContent = sl.share_pct.toFixed(1) + '%';
       if (cSub) cSub.textContent = `${fmtNum(sl.hits)} 次命中`;
-      if (cHost) cHost.textContent = sl.host.length > 22 ? sl.host.slice(0, 21) + '…' : sl.host;
+      if (cHost) cHost.textContent = sl.host.length > 16 ? sl.host.slice(0, 15) + '…' : sl.host;
     }
   };
 
@@ -2280,6 +2328,7 @@ function renderUserDonut(slices, totalHits) {
     row.addEventListener('mouseenter', () => setHot(idx));
     row.addEventListener('mouseleave', () => setHot(null));
   });
+  svg._setHot = setHot;
 }
 
 function renderUserBar(topHosts, slices) {
@@ -2298,11 +2347,11 @@ function renderUserBar(topHosts, slices) {
     const btn = alreadyInRules
       ? '<button type="button" class="pill pill-warn pill-btn" data-open-rules="1">已封禁</button>'
       : `<button type="button" class="btn btn-danger-outline btn-xs" data-block-host="${esc(h.host)}">封禁</button>`;
-    return `<div class="hbar-row">
+    return `<div class="hbar-row" data-slice-idx="${i}">
       <div class="hbar-head">
         <div style="display:flex; align-items:center; gap:6px; min-width:0;">
           <span class="rank-idx num">${i + 1}</span>
-          <span class="clickable mono truncate" data-filter-host="${esc(h.host)}">${esc(h.host)}</span>
+          <span class="clickable mono truncate" data-ua-drill-host="${esc(h.host)}" title="${esc(h.host)}">${esc(h.host)}</span>
           ${h.is_flagged ? '<span class="pill pill-danger">违规</span>' : ''}
           ${Number(h.blocked_hits) > 0 ? '<span class="pill pill-warn">拦截</span>' : ''}
         </div>
@@ -2315,6 +2364,13 @@ function renderUserBar(topHosts, slices) {
       <div class="hbar-track"><div class="hbar-fill" style="width:${pctW}%; background:${color};"></div></div>
     </div>`;
   }).join('');
+
+  const svg = document.getElementById('uaDonutSvg');
+  listEl.querySelectorAll('.hbar-row').forEach(row => {
+    const idx = Number(row.getAttribute('data-slice-idx'));
+    row.addEventListener('mouseenter', () => { if (svg && svg._setHot) svg._setHot(idx); });
+    row.addEventListener('mouseleave', () => { if (svg && svg._setHot) svg._setHot(null); });
+  });
 }
 
 /* ---------------- 版本与一键升级中心 ---------------- */
@@ -2323,9 +2379,9 @@ async function loadUpgradeStatus(forceRefresh = false) {
   const d = res.data || {};
   lastUpgradeStatus = d;
 
-  const pluginVer = d.plugin_version || '1.3.0';
+  const pluginVer = d.plugin_version || '1.4.1';
   document.getElementById('pluginVerPill').textContent = 'v' + pluginVer;
-  document.getElementById('upgCurPluginVer').textContent = `当前 v${pluginVer}`;
+  document.getElementById('upgCurPluginVer').textContent = `插件当前 v${pluginVer}`;
 
   const rel = d.latest_release || {};
   const latestEl = document.getElementById('upgLatestTag');
@@ -2334,7 +2390,7 @@ async function loadUpgradeStatus(forceRefresh = false) {
   const link = document.getElementById('upgReleaseLink');
 
   if (rel.ok && rel.tag_name) {
-    latestEl.textContent = `最新稳定版 ${rel.tag_name}`;
+    latestEl.textContent = `最新 Velum Release ${rel.tag_name}`;
     latestEl.className = 'pill pill-ok num';
     if (link && rel.html_url) link.href = rel.html_url;
     if (targetInput && !targetInput.value) targetInput.value = rel.tag_name;
@@ -2764,6 +2820,15 @@ document.addEventListener('click', (e) => {
   const drillEl = e.target.closest('[data-drill-uid]');
   if (drillEl) {
     document.getElementById('fUid').value = drillEl.getAttribute('data-drill-uid');
+    searchLogs(1).catch(() => {});
+    document.getElementById('logsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return;
+  }
+
+  const uaDrillEl = e.target.closest('[data-ua-drill-host]');
+  if (uaDrillEl) {
+    if (uaSelectedUid > 0) document.getElementById('fUid').value = String(uaSelectedUid);
+    document.getElementById('fHost').value = uaDrillEl.getAttribute('data-ua-drill-host');
     searchLogs(1).catch(() => {});
     document.getElementById('logsCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     return;

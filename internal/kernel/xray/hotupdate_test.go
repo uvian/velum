@@ -125,3 +125,90 @@ func TestValidateRealityDestSSRFBypasses(t *testing.T) {
 		t.Errorf("validateRealityDest(www.lapl.org:443) unexpected err: %v", err)
 	}
 }
+
+// 回归测试：经典 AEAD Shadowsocks（server_key 为空）从 0 用户启动，随后无重启完成热增、热改、轮换 UUID 与热删。
+func TestNodeUpdateUsersHotShadowsocksClassic(t *testing.T) {
+	port := freeTCPPort(t)
+	nodeCfg := &panel.NodeConfig{
+		Tag:        "node-ss-classic-hot",
+		Protocol:   "shadowsocks",
+		ServerPort: port,
+		Cipher:     "aes-256-gcm",
+		ServerKey:  "",
+		TLS:        panel.SecurityNone,
+	}
+	u1 := panel.UserInfo{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}
+	u2 := panel.UserInfo{ID: 2, UUID: "22222222-2222-2222-2222-222222222222"}
+
+	g := gate.New()
+	defer g.Close()
+	n := NewNode(g)
+	ctx := context.Background()
+	if err := n.Start(ctx, nodeCfg, nil); err != nil {
+		t.Fatalf("Start classic SS (0 users): %v", err)
+	}
+	defer n.Close()
+
+	if err := n.UpdateUsers(ctx, []panel.UserInfo{u1, u2}, nil, nil); err != nil {
+		t.Fatalf("UpdateUsers add u1+u2: %v", err)
+	}
+	u2Mod := u2
+	u2Mod.SpeedLimit = 20
+	if err := n.UpdateUsers(ctx, nil, nil, []panel.UserInfo{u2Mod}); err != nil {
+		t.Fatalf("UpdateUsers modify u2: %v", err)
+	}
+	u2Rotated := panel.UserInfo{ID: 2, UUID: "33333333-3333-3333-3333-333333333333"}
+	if err := n.UpdateUsers(ctx, []panel.UserInfo{u2Rotated}, []panel.UserInfo{u2}, nil); err != nil {
+		t.Fatalf("UpdateUsers rotate u2: %v", err)
+	}
+	if err := n.UpdateUsers(ctx, nil, []panel.UserInfo{u1}, nil); err != nil {
+		t.Fatalf("UpdateUsers delete u1: %v", err)
+	}
+}
+
+// 回归测试：Shadowsocks-2022（128 & 256）从 0 用户启动时仍保持 MultiUserInbound，
+// 并能用 Xboard 标准 36 位 UUID 派生用户 PSK 无重启完成热增、轮换与热删。
+func TestNodeUpdateUsersHotShadowsocks2022(t *testing.T) {
+	cases := []struct {
+		cipher string
+		key    string
+	}{
+		{"2022-blake3-aes-128-gcm", "MDEyMzQ1Njc4OWFiY2RlZg=="},
+		{"2022-blake3-aes-256-gcm", "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="},
+	}
+	for _, tc := range cases {
+		t.Run(tc.cipher, func(t *testing.T) {
+			port := freeTCPPort(t)
+			nodeCfg := &panel.NodeConfig{
+				Tag:        "node-ss2022-hot-" + tc.cipher,
+				Protocol:   "shadowsocks",
+				ServerPort: port,
+				Cipher:     tc.cipher,
+				ServerKey:  tc.key,
+				TLS:        panel.SecurityNone,
+			}
+			u1 := panel.UserInfo{ID: 10, UUID: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
+			u2 := panel.UserInfo{ID: 11, UUID: "12345678-1234-5678-1234-567812345678"}
+
+			g := gate.New()
+			defer g.Close()
+			n := NewNode(g)
+			ctx := context.Background()
+			if err := n.Start(ctx, nodeCfg, nil); err != nil {
+				t.Fatalf("Start %s (0 users): %v", tc.cipher, err)
+			}
+			defer n.Close()
+
+			if err := n.UpdateUsers(ctx, []panel.UserInfo{u1, u2}, nil, nil); err != nil {
+				t.Fatalf("UpdateUsers add u1+u2: %v", err)
+			}
+			u2Rotated := panel.UserInfo{ID: 11, UUID: "87654321-4321-8765-4321-876543218765"}
+			if err := n.UpdateUsers(ctx, []panel.UserInfo{u2Rotated}, []panel.UserInfo{u2}, nil); err != nil {
+				t.Fatalf("UpdateUsers rotate u2: %v", err)
+			}
+			if err := n.UpdateUsers(ctx, nil, []panel.UserInfo{u1}, nil); err != nil {
+				t.Fatalf("UpdateUsers delete u1: %v", err)
+			}
+		})
+	}
+}

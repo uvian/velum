@@ -9,9 +9,12 @@ import (
 	"github.com/xtls/xray-core/app/dispatcher"
 	"github.com/xtls/xray-core/app/proxyman"
 	"github.com/xtls/xray-core/app/stats"
+	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/infra/conf"
+	"github.com/xtls/xray-core/proxy/shadowsocks"
+	"github.com/xtls/xray-core/proxy/shadowsocks_2022"
 )
 
 // Build 把面板的扁平 NodeConfig 翻译成 xray 的 core.Config。
@@ -117,6 +120,16 @@ func buildInbound(node *panel.NodeConfig, users []panel.UserInfo) (*core.Inbound
 	if err != nil {
 		return nil, fmt.Errorf("xray: build inbound %s: %w", node.Protocol, err)
 	}
+	// 上游 infra/conf/shadowsocks.go 在 len(users)==0 时会把 SS-2022 退化为单用户 ServerConfig
+	// （既不实现 proxy.UserManager 导致后续无法热更，又会允许持有 server_key 的任意连接进入）；
+	// 强制改写为 0 用户的 MultiUserServerConfig，保持拒绝未授权连接且支持无重启热增用户。
+	if node.Protocol == "shadowsocks" && isSS2022(node.Cipher) && len(users) == 0 {
+		handler.ProxySettings = serial.ToTypedMessage(&shadowsocks_2022.MultiUserServerConfig{
+			Method:  strings.ToLower(strings.TrimSpace(node.Cipher)),
+			Key:     strings.TrimSpace(node.ServerKey),
+			Network: []xnet.Network{xnet.Network_TCP, xnet.Network_UDP},
+		})
+	}
 	return handler, nil
 }
 
@@ -190,18 +203,67 @@ func buildTrojan(users []panel.UserInfo) map[string]any {
 }
 
 func buildShadowsocks(n *panel.NodeConfig, users []panel.UserInfo) (map[string]any, error) {
-	if n.Cipher == "" || n.ServerKey == "" {
-		return nil, fmt.Errorf("shadowsocks: cipher/server_key required")
+	cipher := strings.ToLower(strings.TrimSpace(n.Cipher))
+	if cipher == "" {
+		return nil, fmt.Errorf("shadowsocks: cipher required")
+	}
+
+	if isSS2022(cipher) {
+		method, err := shadowsocks_2022.GetCipherMethod(cipher)
+		if err != nil {
+			return nil, fmt.Errorf("shadowsocks: unsupported cipher %q", n.Cipher)
+		}
+		if method.IsChaCha {
+			return nil, fmt.Errorf("shadowsocks-2022: cipher %q does not support multi-user in Xray-core; please use 2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm, or classic chacha20-ietf-poly1305", cipher)
+		}
+		serverKey := strings.TrimSpace(n.ServerKey)
+		if serverKey == "" {
+			return nil, fmt.Errorf("shadowsocks-2022: server_key required for %s", cipher)
+		}
+		if _, err := shadowsocks_2022.ParseKey(serverKey, method.KeySaltLength); err != nil {
+			return nil, fmt.Errorf("shadowsocks-2022: invalid server_key for %s (expect %d-byte base64 key): %w", cipher, method.KeySaltLength, err)
+		}
+		clients := make([]any, 0, len(users))
+		for _, u := range users {
+			userKey, err := ss2022UserKey(cipher, u.UUID)
+			if err != nil {
+				return nil, fmt.Errorf("shadowsocks-2022: user %d: %w", u.ID, err)
+			}
+			// shadowsocks-2022 多用户：Xray 严格要求 client 上不带 method 字段，
+			// password 为按官方 Xboard Helper::uuidToBase64 派生的 16/32B 用户 PSK。
+			clients = append(clients, map[string]any{
+				"email":    Email(u),
+				"password": userKey,
+				"level":    0,
+			})
+		}
+		return map[string]any{
+			"method":   cipher,
+			"password": serverKey,
+			"network":  "tcp,udp",
+			"clients":  clients,
+		}, nil
+	}
+
+	// 经典 AEAD Shadowsocks（aes-128-gcm / aes-256-gcm / chacha20-ietf-poly1305 / xchacha20-ietf-poly1305）：
+	// 官方 Xboard 下发的 server_key 恒为 null，绝不可要求 server_key；
+	// 且 Xray v26 多用户分支（infra/conf/shadowsocks.go）从每个 client 的 method 字段读取加密方式，
+	// 传非 nil 的 clients 数组（即使 0 用户也序列化为 []）即可稳定进入多用户模式并支持热增删。
+	if ssCipherType(cipher) == shadowsocks.CipherType_UNKNOWN {
+		return nil, fmt.Errorf("shadowsocks: unsupported cipher %q (supported: aes-128-gcm, aes-256-gcm, chacha20-ietf-poly1305, xchacha20-ietf-poly1305, 2022-blake3-aes-128-gcm, 2022-blake3-aes-256-gcm)", n.Cipher)
 	}
 	clients := make([]any, 0, len(users))
 	for _, u := range users {
-		// shadowsocks-2022 多用户：password 是该用户自己的 PSK，email 仍走 Email() 以便统计。
-		clients = append(clients, map[string]any{"email": Email(u), "password": u.UUID})
+		clients = append(clients, map[string]any{
+			"method":   cipher,
+			"password": u.UUID,
+			"email":    Email(u),
+			"level":    0,
+		})
 	}
 	return map[string]any{
-		"method":   n.Cipher,
-		"password": n.ServerKey,
-		"clients":  clients,
+		"network": "tcp,udp",
+		"clients": clients,
 	}, nil
 }
 

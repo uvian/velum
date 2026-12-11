@@ -1,4 +1,4 @@
-# AccessAudit v1.3.0 — Xboard 分用户访问审计、可视化画像与一键升级插件
+# AccessAudit v1.4.1 — Xboard 分用户访问审计、可视化画像与一键升级插件
 
 > 🔗 **快捷入口**：[一键打开用户访问审计看板](/plugin/access-audit/dashboard)
 
