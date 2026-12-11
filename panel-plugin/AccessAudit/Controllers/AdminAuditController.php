@@ -520,7 +520,7 @@ class AdminAuditController extends Controller
     }
 
     /**
-     * 在审计看板内一键新增或移除节点主动拦截规则（写入插件 block_rules 配置，xboard-core 按周期增量同步生效）。
+     * 在审计看板内一键新增或移除节点主动拦截规则（写入插件 block_rules 配置，Velum 按周期增量同步生效）。
      */
     public function updateBlockRules(Request $request): JsonResponse
     {

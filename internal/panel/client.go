@@ -77,7 +77,7 @@ func NewWithType(base string, nodeID int, nodeType, token string, timeout time.D
 		SetTimeout(timeout).
 		SetRetryCount(2).
 		SetLogger(&redactedRestyLogger{client: cli}).
-		SetHeader("User-Agent", "xboard-core/0.4 (+https://github.com/uvian/xboard-core)")
+		SetHeader("User-Agent", "velum/0.5 (+https://github.com/uvian/velum)")
 	cli.http = c
 	return cli
 }
@@ -142,16 +142,16 @@ func (c *Client) applyMetaHeaders(req *resty.Request) *resty.Request {
 	m := c.meta
 	c.mu.RUnlock()
 	if m.Version != "" {
-		req = req.SetHeader("X-Xboard-Core-Version", m.Version)
+		req = req.SetHeader("X-Velum-Version", m.Version)
 	}
 	if m.Kernel != "" {
-		req = req.SetHeader("X-Xboard-Core-Kernel", m.Kernel)
+		req = req.SetHeader("X-Velum-Kernel", m.Kernel)
 	}
 	if m.Protocol != "" {
-		req = req.SetHeader("X-Xboard-Core-Protocol", m.Protocol)
+		req = req.SetHeader("X-Velum-Protocol", m.Protocol)
 	}
 	if m.UpgradeCap != "" {
-		req = req.SetHeader("X-Xboard-Core-Upgrade-Cap", m.UpgradeCap)
+		req = req.SetHeader("X-Velum-Upgrade-Cap", m.UpgradeCap)
 	}
 	return req
 }

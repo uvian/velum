@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/gate"
+	"github.com/uvian/velum/internal/gate"
 	"github.com/xtls/xray-core/app/usergate"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"

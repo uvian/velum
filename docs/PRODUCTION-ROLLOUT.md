@@ -6,7 +6,7 @@
 
 ## 1. 面板侧：安装原生审计与 REALITY 兼容插件（零修改 Xboard 核心源码）
 
-1. **推荐（Web 后台一键上传 `.zip`）**：从 GitHub Release 下载最新 `xboard-plugin-AccessAudit.zip`（`v1.1.1+`），进入 Xboard 管理后台 → **插件管理** → 点击 **「上传插件」** 自动安装或覆盖升级（无需 SSH）。
+1. **推荐（Web 后台一键上传 `.zip`）**：从 GitHub Release 下载最新 `velum-plugin-AccessAudit.zip`（`v1.1.1+`），进入 Xboard 管理后台 → **插件管理** → 点击 **「上传插件」** 自动安装或覆盖升级（无需 SSH）。
    - 或手动复制到插件目录：`cp -r panel-plugin/AccessAudit /path/to/xboard/plugins/AccessAudit`。
 2. 点击 **安装** → **启用**（若面板使用 Octane，安装/升级后重启一次面板容器使新路由与中间件生效）。
    - 安装时自动在 MariaDB 中创建独立表 `v2_access_audit_logs`（InnoDB + utf8mb4 + 前缀复合索引），**不修改 Xboard 任何原有表**。
@@ -31,15 +31,15 @@
 
 ```bash
 # 首次交互式安装（自动下载对应架构 Release 二进制 + SHA256 校验 + 写入加固 systemd 服务）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash
 
 # 平滑升级到最新版（保留配置，自动备份旧二进制到 .bak）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --upgrade
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --upgrade
 ```
 
 也可直接克隆源码自行构建（`make vendor && make build`），或使用零配置 `.env` 驱动的 [`docker-compose.yml`](../docker-compose.yml) 启动容器。
 
-关键配置建议（REALITY 生产节点，`/etc/xboard-core/config.yaml`）：
+关键配置建议（REALITY 生产节点，`/etc/velum/config.yaml`）：
 
 ```yaml
 Log:
@@ -51,7 +51,7 @@ Kernel:
   AllowPrivateTargets: false
   OutboundStrategy: AsIs     # 默认 AsIs（Happy Eyeballs 自适应纯 IPv4/双栈），可选 UseIPv4/UseIPv6 等
   # 默认 false 严格对齐上游 XTLS/REALITY（配合 AccessAudit 插件自动为新版 Mihomo 注入 ML-KEM768）；
-  # 迁移过渡期可临时改为 true 并执行 `sudo systemctl reload xboard-core` (SIGHUP 不断流生效)，
+  # 迁移过渡期可临时改为 true 并执行 `sudo systemctl reload Velum` (SIGHUP 不断流生效)，
   # 等全部用户刷新订阅后再改回 false。
   RealityAllowLegacyX25519: false
 
@@ -66,18 +66,18 @@ Audit:
   ReportToPanel: true
   FlushEverySec: 30
   BlockSyncEverySec: 300     # 定时拉取面板主动拦截规则（带 ETag/304）
-  LocalFile: /var/log/xboard-core/audit.jsonl  # 可选本地 JSONL 滚动备份
+  LocalFile: /var/log/velum/audit.jsonl  # 可选本地 JSONL 滚动备份
 ```
 
 ### 2.2 出现任何异常：10 秒一键回滚
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --rollback
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --rollback
 ```
 
 ### 2.3 监控接入（Prometheus + Grafana）
 
-节点在 `127.0.0.1:8090/metrics` 暴露标准 Prometheus 指标（含 `xboard_core_build_info`、`xboard_core_active_conns`、`xboard_core_last_pull_ok_timestamp`、`xboard_core_reality_dest_ok`、`xboard_core_reality_dest_rtt_ms`、`xboard_core_audit_block_rules` 等），可直接导入仓库内置模板 [`deploy/grafana-dashboard.json`](../deploy/grafana-dashboard.json)。
+节点在 `127.0.0.1:8090/metrics` 暴露标准 Prometheus 指标（含 `velum_build_info`、`velum_active_conns`、`velum_last_pull_ok_timestamp`、`velum_reality_dest_ok`、`velum_reality_dest_rtt_ms`、`velum_audit_block_rules` 等），可直接导入仓库内置模板 [`deploy/grafana-dashboard.json`](../deploy/grafana-dashboard.json)。
 
 ---
 
@@ -86,7 +86,7 @@ curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/inst
 | 阶段 | 范围与周期 | 核心观测项 | 通过判据 |
 | :--- | :--- | :--- | :--- |
 | **Step 1** | 1 台测试 VPS，跑 **72 小时** | `curl http://127.0.0.1:8090/metrics`、`curl http://127.0.0.1:8090/audit/recent` | 内存 RSS、Goroutine、FD 曲线平稳；`reality_dest_ok=1`；新版 Mihomo 与 Shadowrocket 均正常建连；手机反复切 5G/Wi-Fi 与 IPv6 环境下无设备数虚高；审计看板可见真实访问域名且主动拦截生效。 |
-| **Step 2** | 1 台非核心生产 REALITY 节点，跑 **7 天+** | 对比面板流量扣费、在线设备数曲线、MariaDB 写入延迟 | `NRestarts=0`；`xboard_core_audit_dropped_total=0`；`last_pull_ok_timestamp` 在 304 期间持续刷新；面板 `online_count` 在用户断线后 1 拍内清零不再残留 5 分钟。（已在 Debian 12 实机完成 10+ 天连续验证，见 `docs/STATUS.md` §10.3。） |
+| **Step 2** | 1 台非核心生产 REALITY 节点，跑 **7 天+** | 对比面板流量扣费、在线设备数曲线、MariaDB 写入延迟 | `NRestarts=0`；`velum_audit_dropped_total=0`；`last_pull_ok_timestamp` 在 304 期间持续刷新；面板 `online_count` 在用户断线后 1 拍内清零不再残留 5 分钟。（已在 Debian 12 实机完成 10+ 天连续验证，见 `docs/STATUS.md` §10.3。） |
 | **Step 3** | 滚动替换其余节点 | 保留旧后端服务为 `disabled` 状态备份 | 逐台切换，每台观察 24 小时，异常随时回滚。 |
 
 ---

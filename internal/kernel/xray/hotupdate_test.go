@@ -6,8 +6,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/xboard-ng/xboard-core/internal/gate"
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/gate"
+	"github.com/uvian/velum/internal/panel"
 	"github.com/xtls/xray-core/app/usergate"
 	"github.com/xtls/xray-core/common/buf"
 	xnet "github.com/xtls/xray-core/common/net"

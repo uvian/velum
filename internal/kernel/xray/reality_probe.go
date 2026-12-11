@@ -7,7 +7,7 @@ import (
 	"net"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // MinMLDSA65CertChainBytes 是 Xray-core 文档建议开启 REALITY ML-DSA-65 抗量子签名时

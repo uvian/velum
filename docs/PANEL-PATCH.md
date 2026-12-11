@@ -8,7 +8,7 @@
 
 ## 1. 为什么必须动面板
 
-后端（`xboard-core`）要把 `minClientVer`、`mldsa65Seed`、`dest`、`short_ids`、`xver` 交给
+后端（`Velum`）要把 `minClientVer`、`mldsa65Seed`、`dest`、`short_ids`、`xver` 交给
 Xray-core v26 的 REALITY 装配器，但面板会把它们**在读和写两个方向上都吃掉**。
 
 `app/Models/Server.php:326-372`：
@@ -136,8 +136,8 @@ XBOARD_STRICT_TRANSPORT=true
 
 ```bash
 cd /path/to/Xboard            # 面板仓库根目录
-git checkout -b xboard-core-panel
-git apply --3way /path/to/xboard-core/panel-patch/0001-reality-schema-and-transport-guard.patch
+git checkout -b Velum-panel
+git apply --3way /path/to/Velum/panel-patch/0001-reality-schema-and-transport-guard.patch
 php artisan optimize:clear     # 配置/视图缓存（有 horizon 的机器再 php artisan horizon:terminate）
 ```
 
@@ -164,7 +164,7 @@ docker compose exec mysql mysql -e \
 
 ```bash
 cd /path/to/Xboard
-git apply -R /path/to/xboard-core/panel-patch/0001-reality-schema-and-transport-guard.patch
+git apply -R /path/to/Velum/panel-patch/0001-reality-schema-and-transport-guard.patch
 php artisan optimize:clear
 ```
 

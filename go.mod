@@ -1,4 +1,4 @@
-module github.com/xboard-ng/xboard-core
+module github.com/uvian/velum
 
 go 1.27.5
 

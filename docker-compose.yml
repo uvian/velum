@@ -1,7 +1,7 @@
 services:
-  xboard-core:
-    image: ghcr.io/uvian/xboard-core:latest
-    container_name: xboard-core
+  velum:
+    image: ghcr.io/uvian/velum:latest
+    container_name: velum
     restart: unless-stopped
     network_mode: host
     # 最小内核能力与内存保护：仅保留绑定 443 低位端口所需权限
@@ -23,9 +23,9 @@ services:
     environment:
       GODEBUG: multipathtcp=0
     volumes:
-      - ./logs:/var/log/xboard-core
+      - ./logs:/var/log/velum
       # 方式 2（可选）：若习惯手写完整 YAML 配置，取消下面注释挂载本地 config.yaml
-      # - ./config.yaml:/etc/xboard-core/config.yaml:ro
+      # - ./config.yaml:/etc/velum/config.yaml:ro
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
       interval: 30s

@@ -22,7 +22,7 @@
 set -uo pipefail
 
 E2E=${E2E:-/opt/xboard-e2e}
-REPO=${REPO:-https://github.com/uvian/xboard-core}
+REPO=${REPO:-https://github.com/uvian/velum}
 BRANCH=${BRANCH:-main}
 PANEL_REPO=${PANEL_REPO:-https://github.com/cedar2025/Xboard}
 PANEL_HEAD=${PANEL_HEAD:-master}
@@ -89,7 +89,7 @@ if [ ! -d "$E2E/core" ]; then
     mkdir -p "$E2E/core"
     (cd "$GITHUB_WORKSPACE" && tar --exclude=.git --exclude=bin -cf - .) | (cd "$E2E/core" && tar -xf -)
   else
-    git clone -q --depth 1 -b "$BRANCH" "$REPO" "$E2E/core" || die "克隆 xboard-core 失败"
+    git clone -q --depth 1 -b "$BRANCH" "$REPO" "$E2E/core" || die "克隆 velum 失败"
   fi
 fi
 cd "$E2E/panel"
@@ -206,7 +206,7 @@ cd "$E2E/core"
 [ -f third_party/xray/go.mod ] || timeout 600 make vendor >"$E2E/logs/vendor.log" 2>&1 || die "make vendor 失败"
 timeout 300 make patches >"$E2E/logs/patch.log" 2>&1 || die "打 usergate 补丁失败"
 timeout 900 make build >"$E2E/logs/build.log" 2>&1 || die "make build 失败（要看 Go 环境）"
-cp bin/xboard-core "$E2E/bin/xboard-core"
+cp bin/velum "$E2E/bin/velum"
 cat > "$E2E/node/config.yaml" <<YAML
 log: {level: debug}
 node:
@@ -219,7 +219,7 @@ node:
 api: {listen: 127.0.0.1:8091, metrics: true}
 kernel: {xray: true, singbox: false, allow_private_targets: true}
 YAML
-( cd "$E2E/node" && nohup "$E2E/bin/xboard-core" -config config.yaml >"$E2E/logs/node.log" 2>&1 & )
+( cd "$E2E/node" && nohup "$E2E/bin/velum" -config config.yaml >"$E2E/logs/node.log" 2>&1 & )
 for i in $(seq 1 40); do grep -q 'kernel started' "$E2E/logs/node.log" && break; sleep 0.5; done
 grep -q 'kernel started' "$E2E/logs/node.log" && ok "5 内核启动" || die "内核没起来"
 ss -lntp 2>/dev/null | grep -q ":$PORT_NODE " && ok "5 监听 $PORT_NODE" || bad "5 未监听 $PORT_NODE"
@@ -406,7 +406,7 @@ audit:
   block_sync_every_sec: 10
   local_file: "$E2E/logs/audit-node2.jsonl"
 YAML
-  ( cd "$E2E/node"; "$E2E/bin/xboard-core" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & echo $! > "$E2E/node/node2.pid" )
+  ( cd "$E2E/node"; "$E2E/bin/velum" -config config2.yaml >"$E2E/logs/node2.log" 2>&1 & echo $! > "$E2E/node/node2.pid" )
   for i in $(seq 1 40); do grep -q 'kernel started' "$E2E/logs/node2.log" && break; sleep 0.5; done
   if grep -q 'kernel started' "$E2E/logs/node2.log"; then
     ok "6c REALITY 内核启动（面板下发的 reality_settings 被接受）"
@@ -655,7 +655,7 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
     bad "11c 管理员审计接口/看板异常：dash=$DASH_CODE logs=$(echo "$LOGS_JSON" | head -c 200)"
   fi
 
-  # 11d) 主动拦截闭环：规则下发（ETag/304）→ xboard-core Xray 路由阻断 → action=block 入库 + 指标校验
+  # 11d) 主动拦截闭环：规则下发（ETag/304）→ velum Xray 路由阻断 → action=block 入库 + 指标校验
   RULES_HDR="$E2E/logs/rules-headers.txt"
   RULES_BODY=$(curl -sS -D "$RULES_HDR" --max-time 10 \
     "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/rules?token=$TOKEN&node_id=2" || true)
@@ -684,8 +684,8 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
      && [ "$RULES_304" = "304" ] \
      && ! echo "$BLK_GOT" | grep -q "hello-e2e" \
      && [ "$BLK_LOG" = "sub.blocked.e2e.test:block" ] \
-     && echo "$NODE2_METRICS" | grep -q "xboard_core_audit_block_rules 1" \
-     && echo "$NODE2_METRICS" | grep -q "xboard_core_build_info"; then
+     && echo "$NODE2_METRICS" | grep -q "velum_audit_block_rules 1" \
+     && echo "$NODE2_METRICS" | grep -q "velum_build_info"; then
     ok "11d 主动拦截闭环通过：规则下发(ETag/304) → 节点阻断 sub.blocked.e2e.test → 入库 action=block + 指标完整"
   else
     bad "11d 主动拦截闭环异常：rules_304=$RULES_304 blk_got=${BLK_GOT:-<blocked>} blk_log=${BLK_LOG:-<empty>} rules_body=$(echo "$RULES_BODY" | head -c 160)"
@@ -728,10 +728,10 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
      && echo "$BR_ADD" | grep -q "domain:oneclick.e2e.test" \
      && echo "$RULES_AFTER_ADD" | grep -q "domain:oneclick.e2e.test" \
      && ! echo "$BR_REM" | grep -q '"compiled":\[[^]]*"domain:oneclick.e2e.test"' \
-     && echo "$NODE2_METRICS" | grep -q "xboard_core_kicked_conns_total" \
-     && echo "$NODE2_METRICS" | grep -q "xboard_core_node_conn_limit_rejects_total" \
-     && echo "$NODE2_METRICS" | grep -q "xboard_core_reality_dest_pqc" \
-     && echo "$NODE2_METRICS" | grep -q "xboard_core_reality_dest_cert_bytes"; then
+     && echo "$NODE2_METRICS" | grep -q "velum_kicked_conns_total" \
+     && echo "$NODE2_METRICS" | grep -q "velum_node_conn_limit_rejects_total" \
+     && echo "$NODE2_METRICS" | grep -q "velum_reality_dest_pqc" \
+     && echo "$NODE2_METRICS" | grep -q "velum_reality_dest_cert_bytes"; then
     ok "11f 看板一键封禁 API（add → /rules 同步 → remove）与 v0.3.0 PQC/安全 Prometheus 指标全部通过"
   else
     bad "11f 一键封禁 API 或 v0.3.0 指标异常：add=$(echo "$BR_ADD" | head -c 160) rem=$(echo "$BR_REM" | head -c 160)"
@@ -759,8 +759,8 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
     $s->save();
     echo $s->id;
   ' 2>/dev/null || true)
-  PROBE_V2=$(XBOARD_API_KEY="$TOKEN" "$E2E/bin/xboard-core" -probe -json -api-host "http://127.0.0.1:$PORT_PANEL" -node-id 2 2>/dev/null || true)
-  PROBE_V1=$(XBOARD_API_KEY="$TOKEN" "$E2E/bin/xboard-core" -probe -json -api-host "http://127.0.0.1:$PORT_PANEL" -node-id 2 -node-type vless 2>/dev/null || true)
+  PROBE_V2=$(VELUM_API_KEY="$TOKEN" "$E2E/bin/velum" -probe -json -api-host "http://127.0.0.1:$PORT_PANEL" -node-id 2 2>/dev/null || true)
+  PROBE_V1=$(VELUM_API_KEY="$TOKEN" "$E2E/bin/velum" -probe -json -api-host "http://127.0.0.1:$PORT_PANEL" -node-id 2 -node-type vless 2>/dev/null || true)
   # 上报一条带 node_type=vless 的审计记录，断言落库归属 node_id=2 而不是 COLLIDE_ID
   curl -sS --max-time 10 -X POST -H "Content-Type: application/json" \
     -d '{"records":[{"node_id":2,"user_id":'"$USER_ID"',"src_ip":"127.0.0.1","target_host":"v1-nodetype.e2e.test","target_port":443,"network":"tcp","action":"direct","hit_count":3}]}' \
@@ -781,7 +781,7 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
     bad "11g V1 node_type 防撞号异常：v2=$(echo "$PROBE_V2" | head -c 140) v1=$(echo "$PROBE_V1" | head -c 160) attr_node=${ATTR_NODE:-<empty>}"
   fi
 
-  # 11h) v0.4.0 / AccessAudit v1.3.0 新能力端到端校验：
+  # 11h) v0.5.0 / AccessAudit v1.3.0 新能力端到端校验：
   #      多节点集群 stats.nodes、用户活跃列表与环形/柱状画像（host + root_domain 归并）、升级中心 desired_version 下发传播、-keygen-pqc 与 -doctor
   STATS_V3=$(curl -sS --max-time 10 -H "Authorization: Bearer $ADMIN_TOK" \
     "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/stats?hours=24&nocache=1" || true)
@@ -792,13 +792,13 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
   UPG_SET=$(curl -sS --max-time 10 -X POST -H "Authorization: Bearer $ADMIN_TOK" -H "Content-Type: application/json" \
     -d '{"version":"v0.4.9"}' \
     "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/upgrade-nodes" || true)
-  RULES_WITH_VER=$(curl -sS --max-time 10 -H "X-Xboard-Core-Version: v0.4.0" -H "X-Xboard-Core-Kernel: xray/v26.11.9" -H "X-Xboard-Core-Upgrade-Cap: enabled" \
+  RULES_WITH_VER=$(curl -sS --max-time 10 -H "X-Velum-Version: v0.5.0" -H "X-Velum-Kernel: xray/v26.11.9" -H "X-Velum-Upgrade-Cap: enabled" \
     "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/rules?token=$TOKEN&node_id=2" || true)
   curl -sS --max-time 10 -X POST -H "Authorization: Bearer $ADMIN_TOK" -H "Content-Type: application/json" \
     -d '{"version":""}' \
     "http://127.0.0.1:$PORT_PANEL/api/v2/plugin/access-audit/admin/upgrade-nodes" >/dev/null || true
-  KEYGEN_OUT=$("$E2E/bin/xboard-core" -keygen-pqc -json -node-match "E2E" 2>/dev/null || true)
-  DOCTOR_OUT=$("$E2E/bin/xboard-core" -doctor -json -c "$E2E/node/config2.yaml" 2>/dev/null || true)
+  KEYGEN_OUT=$("$E2E/bin/velum" -keygen-pqc -json -node-match "E2E" 2>/dev/null || true)
+  DOCTOR_OUT=$("$E2E/bin/velum" -doctor -json -c "$E2E/node/config2.yaml" 2>/dev/null || true)
   if echo "$STATS_V3" | grep -q '"nodes":\[' \
      && echo "$USERS_LIST" | grep -q "\"user_id\":${USER_ID}" \
      && echo "$PROFILE_ROOT" | grep -q '"group_by":"root_domain"' \
@@ -809,9 +809,9 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
      && echo "$KEYGEN_OUT" | grep -q 'mlkem768x25519plus.native.600s.' \
      && echo "$DOCTOR_OUT" | grep -qE '"panel_ok":[[:space:]]*true' \
      && echo "$DOCTOR_OUT" | grep -qE '"healthz_ok":[[:space:]]*true'; then
-    ok "11h v0.4.0 / AccessAudit v1.3.0 全新能力通过：集群视图 + 用户主域名归并画像 + 升级信号下发 + -keygen-pqc + -doctor"
+    ok "11h v0.5.0 / AccessAudit v1.3.0 全新能力通过：集群视图 + 用户主域名归并画像 + 升级信号下发 + -keygen-pqc + -doctor"
   else
-    bad "11h v0.4.0 新能力验证异常：profile=$(echo "$PROFILE_ROOT" | head -c 160) rules_ver=$(echo "$RULES_WITH_VER" | head -c 140) doctor=$(echo "$DOCTOR_OUT" | tr -d '\n' | head -c 240)"
+    bad "11h v0.5.0 新能力验证异常：profile=$(echo "$PROFILE_ROOT" | head -c 160) rules_ver=$(echo "$RULES_WITH_VER" | head -c 140) doctor=$(echo "$DOCTOR_OUT" | tr -d '\n' | head -c 240)"
   fi
 else
   skip "11 没有 REALITY dest，跳过 AccessAudit 插件联调"

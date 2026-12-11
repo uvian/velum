@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\Log;
  */
 class ReleaseUpgradeService
 {
-    public const REPO = 'uvian/xboard-core';
+    public const REPO = 'uvian/velum';
     private const CACHE_LATEST_KEY = 'access_audit:release:latest:v1';
     private const CACHE_KNOWN_NODES_KEY = 'access_audit:known_node_ids';
     private const CACHE_NODE_META_PREFIX = 'access_audit:node_meta:';
@@ -35,7 +35,7 @@ class ReleaseUpgradeService
                 }
             }
         }
-        return '1.3.0';
+        return '1.4.0';
     }
 
     public static function isValidSemverTag(string $tag): bool
@@ -206,7 +206,8 @@ class ReleaseUpgradeService
             return ['ok' => false, 'message' => '非法版本号：仅接受正式稳定版本 vX.Y.Z'];
         }
 
-        $zipName = 'xboard-plugin-AccessAudit.zip';
+        $zipName = 'velum-plugin-AccessAudit.zip';
+        $legacyZipName = 'xboard-plugin-AccessAudit.zip';
         $directZipUrl = 'https://github.com/' . self::REPO . '/releases/download/' . $tag . '/' . $zipName;
         $directSumUrl = 'https://github.com/' . self::REPO . '/releases/download/' . $tag . '/SHA256SUMS.txt';
         $fallbackCmd = sprintf(
@@ -237,7 +238,6 @@ class ReleaseUpgradeService
         }
 
         $mirror = trim((string) AuditConfig::get('release_mirror_url', ''));
-        $zipUrl = self::applyMirror($directZipUrl, $mirror);
         $sumUrl = self::applyMirror($directSumUrl, $mirror);
 
         $tmpDir = rtrim(sys_get_temp_dir(), '/') . '/access-audit-upg-' . bin2hex(random_bytes(6));
@@ -246,11 +246,10 @@ class ReleaseUpgradeService
         }
 
         try {
-            $zipPath = $tmpDir . '/' . $zipName;
             $sumBody = null;
             $sumStatus = 0;
             try {
-                $directResp = Http::timeout(10)->withHeaders(['User-Agent' => 'Xboard-AccessAudit/1.3'])->get($directSumUrl);
+                $directResp = Http::timeout(10)->withHeaders(['User-Agent' => 'Velum-AccessAudit/1.4'])->get($directSumUrl);
                 $sumStatus = $directResp->status();
                 if ($directResp->successful()) {
                     $sumBody = (string) $directResp->body();
@@ -259,7 +258,7 @@ class ReleaseUpgradeService
                 $sumBody = null;
             }
             if ($sumBody === null && $sumUrl !== $directSumUrl) {
-                $mirrorResp = Http::timeout(20)->withHeaders(['User-Agent' => 'Xboard-AccessAudit/1.3'])->get($sumUrl);
+                $mirrorResp = Http::timeout(20)->withHeaders(['User-Agent' => 'Velum-AccessAudit/1.4'])->get($sumUrl);
                 $sumStatus = $mirrorResp->status();
                 if ($mirrorResp->successful()) {
                     $sumBody = (string) $mirrorResp->body();
@@ -270,10 +269,20 @@ class ReleaseUpgradeService
             }
             $expectedHash = self::extractChecksum($sumBody, $zipName);
             if ($expectedHash === null) {
+                $legacyHash = self::extractChecksum($sumBody, $legacyZipName);
+                if ($legacyHash !== null) {
+                    $zipName = $legacyZipName;
+                    $expectedHash = $legacyHash;
+                    $directZipUrl = 'https://github.com/' . self::REPO . '/releases/download/' . $tag . '/' . $zipName;
+                }
+            }
+            if ($expectedHash === null) {
                 return ['ok' => false, 'message' => "SHA256SUMS.txt 中未找到 {$zipName} 的校验值", 'download_url' => $directZipUrl, 'fallback_cmd' => $fallbackCmd];
             }
 
-            $zipResp = Http::timeout(45)->withHeaders(['User-Agent' => 'Xboard-AccessAudit/1.3'])->sink($zipPath)->get($zipUrl);
+            $zipPath = $tmpDir . '/' . $zipName;
+            $zipUrl = self::applyMirror($directZipUrl, $mirror);
+            $zipResp = Http::timeout(45)->withHeaders(['User-Agent' => 'Velum-AccessAudit/1.4'])->sink($zipPath)->get($zipUrl);
             if (!$zipResp->successful() || !is_file($zipPath)) {
                 return ['ok' => false, 'message' => '下载插件包失败（HTTP ' . $zipResp->status() . '）', 'download_url' => $directZipUrl, 'fallback_cmd' => $fallbackCmd];
             }

@@ -13,10 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/audit"
-	"github.com/xboard-ng/xboard-core/internal/kernel/xray"
-	"github.com/xboard-ng/xboard-core/internal/metrics"
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/audit"
+	"github.com/uvian/velum/internal/kernel/xray"
+	"github.com/uvian/velum/internal/metrics"
+	"github.com/uvian/velum/internal/panel"
 )
 
 func TestLocalMuxBearerAuthAndHotReload(t *testing.T) {
@@ -83,10 +83,10 @@ func TestLocalMuxBearerAuthAndHotReload(t *testing.T) {
 		if path == "/metrics" {
 			body := rr.Body.String()
 			for _, metric := range []string{
-				"xboard_core_node_conn_limit_rejects_total 3",
-				"xboard_core_kicked_conns_total 7",
-				"xboard_core_reality_dest_pqc 1",
-				"xboard_core_reality_dest_cert_bytes 4096",
+				"velum_node_conn_limit_rejects_total 3",
+				"velum_kicked_conns_total 7",
+				"velum_reality_dest_pqc 1",
+				"velum_reality_dest_cert_bytes 4096",
 			} {
 				if !strings.Contains(body, metric) {
 					t.Fatalf("/metrics missing %q", metric)
@@ -271,7 +271,7 @@ func TestRunDoctorJSON(t *testing.T) {
 		case "/healthz":
 			_, _ = w.Write([]byte("ok"))
 		case "/metrics":
-			_, _ = w.Write([]byte("xboard_core_active_conns 7\nxboard_core_audit_dropped_total 0\n"))
+			_, _ = w.Write([]byte("velum_active_conns 7\nvelum_audit_dropped_total 0\n"))
 		}
 	}))
 	defer localSrv.Close()

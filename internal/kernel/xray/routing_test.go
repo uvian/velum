@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // 面板里配了规则但节点不执行，是"兼容"里最坏的一种：面板上看得见、线上不生效。

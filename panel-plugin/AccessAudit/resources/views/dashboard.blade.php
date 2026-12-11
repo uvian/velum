@@ -1113,7 +1113,7 @@
   <div class="card modal">
     <h3 id="blockModalTitle">一键下发节点主动拦截</h3>
     <p class="muted" style="margin:0 0 12px; font-size:13px;">
-      规则将写入插件 <code>block_rules</code>，所有已接入的 <code>xboard-core</code> 节点会在下个同步周期（默认 ≤ 5 分钟）通过 ETag/304 增量拉取并在 Xray 路由层直接阻断（<code>action=block</code>）。
+      规则将写入插件 <code>block_rules</code>，所有已接入的 <code>Velum</code> 节点会在下个同步周期（默认 ≤ 5 分钟）通过 ETag/304 增量拉取并在 Xray 路由层直接阻断（<code>action=block</code>）。
     </p>
     <div style="margin-bottom:10px; font-size:12.5px;">
       目标主机：<strong class="mono" id="blockTargetPreview">-</strong>
@@ -1215,7 +1215,7 @@
             <span class="pill pill-ok num" id="upgLatestTag">最新 -</span>
           </div>
           <div style="display:flex; align-items:center; gap:6px;">
-            <a class="btn btn-ghost btn-xs" id="upgReleaseLink" href="https://github.com/uvian/xboard-core/releases" target="_blank" rel="noopener">查看 Release</a>
+            <a class="btn btn-ghost btn-xs" id="upgReleaseLink" href="https://github.com/uvian/velum/releases" target="_blank" rel="noopener">查看 Release</a>
             <button type="button" class="btn btn-primary btn-xs" id="btnUpgradePlugin">一键升级面板插件</button>
           </div>
         </div>
@@ -1227,11 +1227,11 @@
       <div class="upg-section">
         <div class="upg-section-head">
           <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            <strong>后端节点集群（xboard-core）</strong>
+            <strong>后端节点集群（Velum）</strong>
             <span class="pill pill-warn num" id="upgDesiredBadge" style="display:none;">目标版本: -</span>
           </div>
           <div style="display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-            <input id="upgTargetVerInput" type="text" placeholder="如 v0.4.0" class="mono" style="width:110px; height:28px; font-size:12px;" />
+            <input id="upgTargetVerInput" type="text" placeholder="如 v0.5.0" class="mono" style="width:110px; height:28px; font-size:12px;" />
             <button type="button" class="btn btn-primary btn-xs" id="btnDispatchNodeUpgrade">下发全集群无感升级</button>
             <button type="button" class="btn btn-outline btn-xs" id="btnClearNodeUpgrade">清除目标</button>
           </div>
@@ -2950,9 +2950,9 @@ document.getElementById('btnUpgradePlugin').addEventListener('click', async (e) 
   } catch (err) {
     if (err.message !== 'unauthorized') {
       toast('自动升级未完成：' + err.message, 'err');
-      const url = `https://github.com/uvian/xboard-core/releases/download/${encodeURIComponent(tag)}/xboard-plugin-AccessAudit.zip`;
-      const cmd = `curl -fSL -o /tmp/xboard-plugin-AccessAudit.zip ${url} && unzip -o /tmp/xboard-plugin-AccessAudit.zip -d plugins/ && rm -f /tmp/xboard-plugin-AccessAudit.zip`;
-      fb.innerHTML = `<div class="muted" style="font-size:11.5px; margin-bottom:4px;">可直接在 Xboard 后台「插件管理」上传 <a href="${esc(url)}" target="_blank" rel="noopener">xboard-plugin-AccessAudit.zip</a>，或在面板目录执行：</div><code class="upg-code mono">${esc(cmd)}</code>`;
+      const url = `https://github.com/uvian/velum/releases/download/${encodeURIComponent(tag)}/velum-plugin-AccessAudit.zip`;
+      const cmd = `curl -fSL -o /tmp/velum-plugin-AccessAudit.zip ${url} && unzip -o /tmp/velum-plugin-AccessAudit.zip -d plugins/ && rm -f /tmp/velum-plugin-AccessAudit.zip`;
+      fb.innerHTML = `<div class="muted" style="font-size:11.5px; margin-bottom:4px;">可直接在 Xboard 后台「插件管理」上传 <a href="${esc(url)}" target="_blank" rel="noopener">velum-plugin-AccessAudit.zip</a>，或在面板目录执行：</div><code class="upg-code mono">${esc(cmd)}</code>`;
       fb.style.display = 'block';
     }
   } finally {
@@ -2962,7 +2962,7 @@ document.getElementById('btnUpgradePlugin').addEventListener('click', async (e) 
 
 document.getElementById('btnDispatchNodeUpgrade').addEventListener('click', async (e) => {
   const ver = document.getElementById('upgTargetVerInput').value.trim();
-  if (!/^v\d+\.\d+\.\d+$/.test(ver)) { toast('版本号格式必须为 vX.Y.Z（如 v0.4.0）', 'err'); return; }
+  if (!/^v\d+\.\d+\.\d+$/.test(ver)) { toast('版本号格式必须为 vX.Y.Z（如 v0.5.0）', 'err'); return; }
   if (!confirm(`确认向全部开启无感升级守卫的节点下发升级目标 ${ver}？`)) return;
   const btn = e.currentTarget;
   btn.disabled = true;
@@ -2992,7 +2992,7 @@ document.getElementById('btnClearNodeUpgrade').addEventListener('click', async (
 });
 
 document.getElementById('btnCopyArmCmd').addEventListener('click', () => {
-  copyText('curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --enable-auto-upgrade');
+  copyText('curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --enable-auto-upgrade');
 });
 
 document.getElementById('btnTestAlert').addEventListener('click', async (e) => {

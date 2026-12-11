@@ -27,9 +27,9 @@
 | `kernel.allow_private_targets` | `false` | 节点不该是内网跳板。开启后用户可访问 `127.0.0.1`、`10/8`、`169.254.169.254`（云实例凭证接口） | 只在"节点必须回源内网服务"时开，且配合主机防火墙 |
 | `kernel.strict_client_ver` | `false` | 面板下发的 REALITY `minClientVer` 默认照发（这是正当的防降级旋钮），只打 WARN 提示"mihomo 系客户端自报 1.8.2，会被打回 dest" | 只服务 Xray 官方客户端时开 `true`，让错误配置直接起不来 |
 | 私网兜底路由 | 无条件注册 | 见 §3.1：上游按"入站协议名"拦私网，而只有 vless/vmess 会填这个字段 | 不需要改，除非 `allow_private_targets=true` |
-| `API.Listen` / `API.Token` | `127.0.0.1:8090` / 空 | 默认仅监听本机；支持配置 `api.token`（`XBOARD_API_TOKEN`，常量时间校验 + `SIGHUP` 热更新）为 `/metrics` 与 `/audit/recent` 开启 Bearer 鉴权（`/healthz` 保持放行） | 跨机 Prometheus 抓取建议同时开启 `api.token` + WireGuard/反代 TLS |
+| `API.Listen` / `API.Token` | `127.0.0.1:8090` / 空 | 默认仅监听本机；支持配置 `api.token`（`VELUM_API_TOKEN`，常量时间校验 + `SIGHUP` 热更新）为 `/metrics` 与 `/audit/recent` 开启 Bearer 鉴权（`/healthz` 保持放行） | 跨机 Prometheus 抓取建议同时开启 `api.token` + WireGuard/反代 TLS |
 | `gate.max_conns_per_user` / `max_conns_per_node` | `0`（不限） | 可选单用户与单节点全局活跃并发上限，防止 BT/多线程滥用耗尽宿主机端口与 FD，均支持 `SIGHUP` 热调整 | 重负载生产节点按需配置，如单用户 `256~512`、单节点 `4096~16384` |
-| 用户吊销即时断流 | 无条件开启（v0.3.0+） | 面板删除、封禁、到期或轮换 UUID 时，`usergate.KickUser` 立即中断该用户所有活跃链路，无需等长连接自然超时 | 无需配置；通过 `xboard_core_kicked_conns_total` 观测 |
+| 用户吊销即时断流 | 无条件开启（v0.3.0+） | 面板删除、封禁、到期或轮换 UUID 时，`usergate.KickUser` 立即中断该用户所有活跃链路，无需等长连接自然超时 | 无需配置；通过 `velum_kicked_conns_total` 观测 |
 | `mptcp` | socket 层显式 `SetMultipathTCP(false)` | CVE-2026-98432（Linux IPv4 UAF，CVSS 9.8）只需监听 socket 收 SYN 即可触发 | 不要开；这是**缓解**，根治靠内核补丁 |
 | `accept_proxy_protocol` | `false` | 打开就等于信任客户端自报源 IP，设备数闸门会被一行 header 绕过 | 只有在可信 LB 后面才开，且 LB 必须剥离客户端自带的 PROXY 头 |
 | `allow_insecure` | 拒绝启动 | 上游 v26 已移除该字段，静默丢弃会让运维误以为还生效 | 改用 `pinned_peer_cert_sha256` / `verify_peer_cert_by_name` |
@@ -65,7 +65,7 @@
 - 闸门只有一处实现：`third_party/xray/app/usergate`（vendored 补丁），在
   `app/dispatcher/default.go` 的 `Dispatch` / `DispatchLink` 两条路径上各插一次 `Admit` + `Limit`。
 - `Admit` 用 IP 去重判设备数（窗口 2 分钟），`Limit` 按 `tag|email|方向` 维护令牌桶。
-- **可观测性即安全**：`usergate.ActiveConns()` 会同步到 `/metrics` 的 `xboard_core_active_conns`
+- **可观测性即安全**：`usergate.ActiveConns()` 会同步到 `/metrics` 的 `velum_active_conns`
   与面板上报的 `active_connections`。补丁一旦在重 vendor 后失效，连接照常建立、日志照常安静，
   只有这个数字会掉回 0——这是唯一的信号，请给它建告警。
 - 已知 fail-open：`email == ""`（匿名 socks/http 入站、或 vless `fallbacks` 转进来的连接）没有身份可比，
@@ -117,7 +117,7 @@ echo 'net.mptcp.enabled=0' > /etc/sysctl.d/99-no-mptcp.conf
 ss -lntp | grep 8090     # 必须是 127.0.0.1:8090
 
 # 4) 确认私网兜底生效（在节点上跑，应看到 routing enabled rules>=1 allow_private=false）
-journalctl -u xboard-core -n 100 | grep 'routing enabled'
+journalctl -u Velum -n 100 | grep 'routing enabled'
 
 # 5) 确认闸门真的在跑：连一条后看 active_conns 是否从 0 涨起来
 curl -s 127.0.0.1:8090/metrics | grep active_conns

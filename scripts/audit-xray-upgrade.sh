@@ -56,8 +56,8 @@ bash scripts/apply-patches.sh third_party/reality >/dev/null
 VULN_STATUS="未运行"
 if command -v govulncheck >/dev/null 2>&1; then
   VULN_ARGS=(./cmd/... ./internal/...)
-  if [[ -f bin/xboard-core ]]; then
-    VULN_ARGS=(-mode=binary ./bin/xboard-core)
+  if [[ -f bin/velum ]]; then
+    VULN_ARGS=(-mode=binary ./bin/velum)
   fi
   if govulncheck "${VULN_ARGS[@]}" >/tmp/govuln-audit.log 2>&1; then
     VULN_STATUS="通过（0 条可达漏洞）"
@@ -70,8 +70,8 @@ fi
 
 # 3) 检查二进制体积
 BIN_SIZE="n/a"
-if [[ -f bin/xboard-core ]]; then
-  BYTES="$(wc -c < bin/xboard-core | tr -d ' ')"
+if [[ -f bin/velum ]]; then
+  BYTES="$(wc -c < bin/velum | tr -d ' ')"
   BIN_SIZE="$(python3 -c "print(f'{${BYTES}/1048576:.2f} MiB ({${BYTES}} B)')")"
 fi
 

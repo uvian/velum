@@ -11,7 +11,7 @@ EXE := $(if $(filter Windows_NT,$(OS)),.exe,)
 help:
 	@echo "make vendor     拉取 Xray-core $(XRAY_VERSION) 与配套 xtls/reality 并打补丁"
 	@echo "make patches    只重放 third_party/{xray,reality}/patches/*.patch（幂等）"
-	@echo "make build      构建二进制到 bin/xboard-core"
+	@echo "make build      构建二进制到 bin/velum"
 	@echo "make test       单元测试（含 -race）"
 	@echo "make smoke      合成配置冒烟（不打真实网络）"
 	@echo "make verify     汇总检查（fmt+vet+test+build+smoke+补丁幂等）"
@@ -40,7 +40,7 @@ patches:
 
 build:
 	@mkdir -p bin
-	go build -trimpath -ldflags "-s -w" -o bin/xboard-core$(EXE) ./cmd/xboard-core
+	go build -trimpath -ldflags "-s -w" -o bin/velum$(EXE) ./cmd/velum
 
 test:
 	go test -race ./...
@@ -50,7 +50,7 @@ lint:
 	go vet ./cmd/... ./internal/...
 
 smoke:
-	go run ./cmd/xboard-core -smoke
+	go run ./cmd/velum -smoke
 
 verify: lint test build smoke
 	@$(MAKE) patches

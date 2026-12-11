@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // Kernel 是一个可替换的转发内核。当前有两个实现：xray（vless/vmess/trojan/ss2022）

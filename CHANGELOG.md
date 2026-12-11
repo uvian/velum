@@ -12,6 +12,21 @@
 
 ---
 
+## [v0.5.0] - 2026-12-10
+
+### Changed — 项目整体更名为 **Velum**（拉丁语：风帆 / 帷幕）与现网零中断一键迁移
+- **节点侧全面脱敏更名为 `Velum`**：
+  - GitHub 仓库更名为 `uvian/velum`（旧链接由 GitHub 自动透明重定向），GHCR 容器镜像切至 `ghcr.io/uvian/velum`，Go 模块路径迁至 `github.com/uvian/velum`。
+  - 主命令与运行资产全面去 `xboard-core` 化：二进制 `velum`（`/usr/local/bin/velum`）、特权分离升级器 `/usr/local/sbin/velum-updater`、systemd 服务 `velum.service` / `velum-<name>.service` / `velum-updater.path`、运行用户 `velum`、目录 `/etc/velum` / `/var/log/velum` / `/var/lib/velum`、Bearer Realm `velum`、发行资产 `velum-linux-{amd64,arm64}` 与 `velum-plugin-AccessAudit.zip`。
+  - 环境变量主前缀切换为 `VELUM_*`（全量向后兼容回退旧 `XBOARD_*`），Prometheus 指标前缀切换为 `velum_*`（同步更新 [`deploy/grafana-dashboard.json`](deploy/grafana-dashboard.json) 与 [`deploy/prometheus-alerts.yml`](deploy/prometheus-alerts.yml)），节点心跳请求头切换为 `X-Velum-*`。
+- **现网一键平滑迁移（`scripts/install.sh --migrate`）**：
+  - 针对正在运行旧版 `xboard-core` 的生产宿主机，执行 `install.sh --migrate` 或 `install.sh --upgrade`（亦会在交互向导中自动识别）即可自动预检新二进制（`-smoke`）、平移全部 `/etc/xboard-core/*.yaml`（自动改写内部日志/证书/状态路径）与 ACME 证书/sing-box 目录、无缝切换至 `velum*.service`（含自动延续 `velum-updater.path`）并在 10 秒内校验全部 `/healthz`；若任一实例异常则自动回滚恢复原 `xboard-core` 服务，原 `/etc/xboard-core/` 配置文件始终保留作为备份。
+- **`AccessAudit v1.4.0` 无破坏兼容升级**：
+  - 保留面板插件代码标识 `access_audit`、数据库表 `v2_access_audit_logs` 与 `/api/v2/plugin/access-audit/*` 路由，确保现网面板历史审计数据与配置零破坏；
+  - `ReportController` 同时兼容 `X-Velum-*` 与旧 `X-Xboard-Core-*` 心跳头，`ReleaseUpgradeService` 指向 `uvian/velum` 并自动兼容 `velum-plugin-AccessAudit.zip` 与旧版 zip 包名；看板品牌与一键命令同步更新为 `Velum`。
+
+---
+
 ## [v0.4.0] - 2026-12-10
 
 ### Added — 多机无感运维、诊断与后量子工具链

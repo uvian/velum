@@ -135,7 +135,7 @@ type CertConf struct {
 // 实际下载、SHA256 校验、-smoke 自检、二进制替换与 10 秒健康检查回滚由独立 root systemd path 单元执行。
 type UpgradeConf struct {
 	Enabled     bool   `mapstructure:"Enabled"`     // 默认 false（按需通过 install.sh --enable-auto-upgrade 开启）
-	TriggerFile string `mapstructure:"TriggerFile"` // 默认 /var/lib/xboard-core/upgrade.want
+	TriggerFile string `mapstructure:"TriggerFile"` // 默认 /var/lib/velum/upgrade.want
 }
 
 func defaults() *Conf {
@@ -168,12 +168,12 @@ func defaults() *Conf {
 		},
 		Upgrade: UpgradeConf{
 			Enabled:     false,
-			TriggerFile: "/var/lib/xboard-core/upgrade.want",
+			TriggerFile: "/var/lib/velum/upgrade.want",
 		},
 	}
 }
 
-// Load 读取 YAML 并做最小校验；若未提供配置文件（或文件不存在）但设置了 XBOARD_API_HOST / API_HOST
+// Load 读取 YAML 并做最小校验；若未提供配置文件（或文件不存在）但设置了 VELUM_API_HOST / XBOARD_API_HOST / API_HOST
 // 环境变量，则直接以纯环境变量模式启动（方便 Docker / docker-compose 零配置文件部署）。
 func Load(path string) (*Conf, error) {
 	c := defaults()
@@ -206,7 +206,7 @@ func Load(path string) (*Conf, error) {
 }
 
 func hasEnvConfig() bool {
-	return envFirst("XBOARD_API_HOST", "API_HOST") != ""
+	return envFirst("VELUM_API_HOST", "XBOARD_API_HOST", "API_HOST") != ""
 }
 
 func envFirst(keys ...string) string {
@@ -243,23 +243,23 @@ func parseEnvInt(keys ...string) (int, bool, error) {
 }
 
 func (c *Conf) applyEnv() error {
-	if v := envFirst("XBOARD_LOG_LEVEL", "LOG_LEVEL"); v != "" {
+	if v := envFirst("VELUM_LOG_LEVEL", "XBOARD_LOG_LEVEL", "LOG_LEVEL"); v != "" {
 		c.Log.Level = v
 	}
-	if v := envFirst("XBOARD_API_LISTEN"); v != "" {
+	if v := envFirst("VELUM_API_LISTEN", "XBOARD_API_LISTEN"); v != "" {
 		c.API.Listen = v
 	}
-	if v := envFirst("XBOARD_API_TOKEN"); v != "" {
+	if v := envFirst("VELUM_API_TOKEN", "XBOARD_API_TOKEN"); v != "" {
 		c.API.Token = v
 	}
-	if b, ok, err := parseEnvBool("XBOARD_MACHINE_ENABLED"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_MACHINE_ENABLED", "XBOARD_MACHINE_ENABLED"); err != nil {
 		return err
 	} else if ok {
 		c.Machine.Enabled = b
 	}
 
-	host := envFirst("XBOARD_API_HOST", "API_HOST")
-	key := envFirst("XBOARD_API_KEY", "API_KEY", "XBOARD_TOKEN", "SERVER_TOKEN")
+	host := envFirst("VELUM_API_HOST", "XBOARD_API_HOST", "API_HOST")
+	key := envFirst("VELUM_API_KEY", "VELUM_TOKEN", "XBOARD_API_KEY", "API_KEY", "XBOARD_TOKEN", "SERVER_TOKEN")
 	if c.Machine.Enabled {
 		if host != "" {
 			c.Machine.APIHost = host
@@ -267,12 +267,12 @@ func (c *Conf) applyEnv() error {
 		if key != "" {
 			c.Machine.Token = key
 		}
-		if n, ok, err := parseEnvInt("XBOARD_MACHINE_ID", "MACHINE_ID"); err != nil {
+		if n, ok, err := parseEnvInt("VELUM_MACHINE_ID", "XBOARD_MACHINE_ID", "MACHINE_ID"); err != nil {
 			return err
 		} else if ok {
 			c.Machine.MachineID = n
 		}
-		if raw := envFirst("XBOARD_NODE_IDS", "NODE_IDS"); raw != "" {
+		if raw := envFirst("VELUM_NODE_IDS", "XBOARD_NODE_IDS", "NODE_IDS"); raw != "" {
 			parts := strings.Split(raw, ",")
 			ids := make([]int, 0, len(parts))
 			for _, p := range parts {
@@ -282,7 +282,7 @@ func (c *Conf) applyEnv() error {
 				}
 				id, err := strconv.Atoi(p)
 				if err != nil {
-					return fmt.Errorf("invalid XBOARD_NODE_IDS entry %q: %w", p, err)
+					return fmt.Errorf("invalid VELUM_NODE_IDS entry %q: %w", p, err)
 				}
 				ids = append(ids, id)
 			}
@@ -295,106 +295,106 @@ func (c *Conf) applyEnv() error {
 		if key != "" {
 			c.Node.APIKey = key
 		}
-		if n, ok, err := parseEnvInt("XBOARD_NODE_ID", "NODE_ID"); err != nil {
+		if n, ok, err := parseEnvInt("VELUM_NODE_ID", "XBOARD_NODE_ID", "NODE_ID"); err != nil {
 			return err
 		} else if ok {
 			c.Node.NodeID = n
 		}
-		if v := envFirst("XBOARD_NODE_TYPE", "NODE_TYPE"); v != "" {
+		if v := envFirst("VELUM_NODE_TYPE", "XBOARD_NODE_TYPE", "NODE_TYPE"); v != "" {
 			c.Node.NodeType = v
 		}
 	}
 
-	if n, ok, err := parseEnvInt("XBOARD_PULL_EVERY"); err != nil {
+	if n, ok, err := parseEnvInt("VELUM_PULL_EVERY", "XBOARD_PULL_EVERY"); err != nil {
 		return err
 	} else if ok {
 		c.Node.PullEvery = n
 	}
-	if b, ok, err := parseEnvBool("XBOARD_KERNEL_SINGBOX"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_KERNEL_SINGBOX", "XBOARD_KERNEL_SINGBOX"); err != nil {
 		return err
 	} else if ok {
 		c.Kernel.Singbox = b
 	}
-	if v := envFirst("XBOARD_KERNEL_SINGBOX_BINARY"); v != "" {
+	if v := envFirst("VELUM_KERNEL_SINGBOX_BINARY", "XBOARD_KERNEL_SINGBOX_BINARY"); v != "" {
 		c.Kernel.SingboxBinary = v
 	}
-	if b, ok, err := parseEnvBool("XBOARD_REALITY_ALLOW_LEGACY_X25519"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_REALITY_ALLOW_LEGACY_X25519", "XBOARD_REALITY_ALLOW_LEGACY_X25519"); err != nil {
 		return err
 	} else if ok {
 		c.Kernel.RealityAllowLegacyX25519 = b
 	}
-	if b, ok, err := parseEnvBool("XBOARD_ALLOW_PRIVATE_TARGETS"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_ALLOW_PRIVATE_TARGETS", "XBOARD_ALLOW_PRIVATE_TARGETS"); err != nil {
 		return err
 	} else if ok {
 		c.Kernel.AllowPrivateTargets = b
 	}
-	if b, ok, err := parseEnvBool("XBOARD_SNIFFING"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_SNIFFING", "XBOARD_SNIFFING"); err != nil {
 		return err
 	} else if ok {
 		c.Kernel.Sniffing = b
 	}
-	if v := envFirst("XBOARD_OUTBOUND_STRATEGY"); v != "" {
+	if v := envFirst("VELUM_OUTBOUND_STRATEGY", "XBOARD_OUTBOUND_STRATEGY"); v != "" {
 		c.Kernel.OutboundStrategy = v
 	}
-	if b, ok, err := parseEnvBool("XBOARD_AUDIT_ENABLED"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_AUDIT_ENABLED", "XBOARD_AUDIT_ENABLED"); err != nil {
 		return err
 	} else if ok {
 		c.Audit.Enabled = b
 	}
-	if b, ok, err := parseEnvBool("XBOARD_AUDIT_REPORT_TO_PANEL"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_AUDIT_REPORT_TO_PANEL", "XBOARD_AUDIT_REPORT_TO_PANEL"); err != nil {
 		return err
 	} else if ok {
 		c.Audit.ReportToPanel = b
 	}
-	if v := envFirst("XBOARD_AUDIT_LOCAL_FILE"); v != "" {
+	if v := envFirst("VELUM_AUDIT_LOCAL_FILE", "XBOARD_AUDIT_LOCAL_FILE"); v != "" {
 		c.Audit.LocalFile = v
 	}
-	if n, ok, err := parseEnvInt("XBOARD_AUDIT_FLUSH_EVERY_SEC"); err != nil {
+	if n, ok, err := parseEnvInt("VELUM_AUDIT_FLUSH_EVERY_SEC", "XBOARD_AUDIT_FLUSH_EVERY_SEC"); err != nil {
 		return err
 	} else if ok {
 		c.Audit.FlushEverySec = n
 	}
-	if n, ok, err := parseEnvInt("XBOARD_AUDIT_BLOCK_SYNC_EVERY_SEC"); err != nil {
+	if n, ok, err := parseEnvInt("VELUM_AUDIT_BLOCK_SYNC_EVERY_SEC", "XBOARD_AUDIT_BLOCK_SYNC_EVERY_SEC"); err != nil {
 		return err
 	} else if ok {
 		c.Audit.BlockSyncEverySec = n
 	}
-	if n, ok, err := parseEnvInt("XBOARD_GATE_MAX_CONNS_PER_USER"); err != nil {
+	if n, ok, err := parseEnvInt("VELUM_GATE_MAX_CONNS_PER_USER", "XBOARD_GATE_MAX_CONNS_PER_USER"); err != nil {
 		return err
 	} else if ok {
 		c.Gate.MaxConnsPerUser = n
 	}
-	if n, ok, err := parseEnvInt("XBOARD_GATE_MAX_CONNS_PER_NODE"); err != nil {
+	if n, ok, err := parseEnvInt("VELUM_GATE_MAX_CONNS_PER_NODE", "XBOARD_GATE_MAX_CONNS_PER_NODE"); err != nil {
 		return err
 	} else if ok {
 		c.Gate.MaxConnsPerNode = n
 	}
-	if v := envFirst("XBOARD_CERT_DIR"); v != "" {
+	if v := envFirst("VELUM_CERT_DIR", "XBOARD_CERT_DIR"); v != "" {
 		c.Cert.Dir = v
 	}
-	if v := envFirst("XBOARD_CERT_EMAIL"); v != "" {
+	if v := envFirst("VELUM_CERT_EMAIL", "XBOARD_CERT_EMAIL"); v != "" {
 		c.Cert.Email = v
 	}
-	if v := envFirst("XBOARD_CERT_DIRECTORY_URL"); v != "" {
+	if v := envFirst("VELUM_CERT_DIRECTORY_URL", "XBOARD_CERT_DIRECTORY_URL"); v != "" {
 		c.Cert.DirectoryURL = v
 	}
-	if v := envFirst("XBOARD_CERT_HTTP_LISTEN"); v != "" {
+	if v := envFirst("VELUM_CERT_HTTP_LISTEN", "XBOARD_CERT_HTTP_LISTEN"); v != "" {
 		c.Cert.HTTPListen = v
 	}
-	if n, ok, err := parseEnvInt("XBOARD_CERT_RENEW_BEFORE_DAYS"); err != nil {
+	if n, ok, err := parseEnvInt("VELUM_CERT_RENEW_BEFORE_DAYS", "XBOARD_CERT_RENEW_BEFORE_DAYS"); err != nil {
 		return err
 	} else if ok {
 		c.Cert.RenewBeforeDays = n
 	}
-	if v := envFirst("XBOARD_CERT_ECH_SERVER_KEYS"); v != "" {
+	if v := envFirst("VELUM_CERT_ECH_SERVER_KEYS", "XBOARD_CERT_ECH_SERVER_KEYS"); v != "" {
 		c.Cert.ECHServerKeys = v
 	}
-	if b, ok, err := parseEnvBool("XBOARD_AUTO_UPGRADE"); err != nil {
+	if b, ok, err := parseEnvBool("VELUM_AUTO_UPGRADE", "XBOARD_AUTO_UPGRADE"); err != nil {
 		return err
 	} else if ok {
 		c.Upgrade.Enabled = b
 	}
-	if v := envFirst("XBOARD_UPGRADE_TRIGGER_FILE"); v != "" {
+	if v := envFirst("VELUM_UPGRADE_TRIGGER_FILE", "XBOARD_UPGRADE_TRIGGER_FILE"); v != "" {
 		c.Upgrade.TriggerFile = v
 	}
 	return nil
@@ -490,7 +490,7 @@ func (c *Conf) validate() error {
 		c.Cert.RenewBeforeDays = 30
 	}
 	if strings.TrimSpace(c.Upgrade.TriggerFile) == "" {
-		c.Upgrade.TriggerFile = "/var/lib/xboard-core/upgrade.want"
+		c.Upgrade.TriggerFile = "/var/lib/velum/upgrade.want"
 	}
 	return nil
 }

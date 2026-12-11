@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/config"
-	"github.com/xboard-ng/xboard-core/internal/gate"
-	"github.com/xboard-ng/xboard-core/internal/metrics"
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/config"
+	"github.com/uvian/velum/internal/gate"
+	"github.com/uvian/velum/internal/metrics"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // fakeKernel 记录内核收到的用户变更，用来验证"WS 事件 → 内核"这条链路。

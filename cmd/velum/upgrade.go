@@ -54,7 +54,7 @@ func isNewerVersion(current, target string) (string, bool) {
 	return "", false
 }
 
-// upgradeTrigger 管理非特权节点进程向 root systemd path 单元（xboard-core-updater.path）递交升级信号：
+// upgradeTrigger 管理非特权节点进程向 root systemd path 单元（velum-updater.path）递交升级信号：
 // 只写严格校验过的 "vX.Y.Z\n"，带同版本冷却时间防止重复触发，且保持最小权限隔离。
 type upgradeTrigger struct {
 	mu           sync.Mutex
@@ -111,7 +111,7 @@ func (u *upgradeTrigger) maybeRequest(enabled bool, triggerFile, currentVer, des
 		_ = os.Remove(tmp)
 		return false, fmt.Errorf("rename upgrade trigger: %w", err)
 	}
-	slog.Warn("panel requested seamless node upgrade; trigger written for xboard-core-updater",
+	slog.Warn("panel requested seamless node upgrade; trigger written for velum-updater",
 		"current", currentVer, "target", norm, "trigger_file", path)
 	return true, nil
 }

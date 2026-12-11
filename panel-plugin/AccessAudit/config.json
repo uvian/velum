@@ -1,9 +1,9 @@
 {
     "name": "用户访问审计与 REALITY/PQC 增强",
     "code": "access_audit",
-    "version": "1.3.0",
-    "description": "接收 xboard-core 上报的分用户网站访问日志，支持多节点集群视图、用户访问环形/柱状可视化画像、跨节点异常预警、Telegram/Webhook 多渠道告警、看板一键封禁与插件/节点一键升级中心，以及零侵入后量子订阅增强。",
-    "author": "xboard-core",
+    "version": "1.4.0",
+    "description": "接收 Velum 节点上报的分用户网站访问日志，支持多节点集群视图、用户访问环形/柱状可视化画像、跨节点异常预警、Telegram/Webhook 多渠道告警、看板一键封禁与插件/节点一键升级中心，以及零侵入后量子订阅增强。",
+    "author": "Velum",
     "type": "feature",
     "require": {
         "xboard": ">=1.0.0"
@@ -43,7 +43,7 @@
             "type": "text",
             "default": "",
             "label": "节点主动拦截规则（每行一条）",
-            "description": "由 xboard-core 定时同步并在 Xray 路由层直接阻断（action=block）。支持在审计看板一键增删。格式：域名/后缀（*.ads.com）、精确（full:a.com）、关键词（keyword:xxx）、正则（regexp:^ad\\..+）、IP/CIDR，# 开头为注释"
+            "description": "由 Velum 节点定时同步并在 Xray 路由层直接阻断（action=block）。支持在审计看板一键增删。格式：域名/后缀（*.ads.com）、精确（full:a.com）、关键词（keyword:xxx）、正则（regexp:^ad\\..+）、IP/CIDR，# 开头为注释"
         },
         "alert_telegram": {
             "type": "boolean",
@@ -55,7 +55,7 @@
             "type": "string",
             "default": "",
             "label": "Webhook 告警推送地址（企业微信 / 飞书 / Discord / Bark / 通用）",
-            "description": "留空关闭。自动识别企微/飞书/Discord/Bark 链接格式并发送告警卡片（禁止内网地址，同用户同域名 10 分钟去重）"
+            "description": "留空关闭。自动识别企微/飞书/Discord/Bark 链接格式并发送告警卡片（禁止内网地址，同用户同域名 10 分钟内去重）"
         },
         "alert_webhook_type": {
             "type": "string",
@@ -85,7 +85,7 @@
             "type": "string",
             "default": "",
             "label": "节点集群期望升级版本（由看板升级中心自动维护）",
-            "description": "格式 vX.Y.Z（如 v0.4.0）。已开启 --enable-auto-upgrade 的节点将按此版本自动完成 SHA256 校验与无感升级"
+            "description": "格式 vX.Y.Z（如 v0.5.0）。已开启 --enable-auto-upgrade 的 Velum 节点将按此版本自动完成 SHA256 校验与无感升级"
         },
         "release_mirror_url": {
             "type": "string",

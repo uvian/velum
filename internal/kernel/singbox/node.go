@@ -23,8 +23,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/gate"
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/gate"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // 支持的协议集合。anytls / tuic / hysteria2 在 xray 上游没有（wyx2685 fork 才有），

@@ -21,23 +21,23 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/audit"
-	"github.com/xboard-ng/xboard-core/internal/certmgr"
-	"github.com/xboard-ng/xboard-core/internal/config"
-	"github.com/xboard-ng/xboard-core/internal/gate"
-	"github.com/xboard-ng/xboard-core/internal/kernel"
-	"github.com/xboard-ng/xboard-core/internal/kernel/singbox"
-	"github.com/xboard-ng/xboard-core/internal/kernel/xray"
-	"github.com/xboard-ng/xboard-core/internal/metrics"
-	"github.com/xboard-ng/xboard-core/internal/panel"
-	"github.com/xboard-ng/xboard-core/internal/sysinfo"
-	"github.com/xboard-ng/xboard-core/internal/traffic"
+	"github.com/uvian/velum/internal/audit"
+	"github.com/uvian/velum/internal/certmgr"
+	"github.com/uvian/velum/internal/config"
+	"github.com/uvian/velum/internal/gate"
+	"github.com/uvian/velum/internal/kernel"
+	"github.com/uvian/velum/internal/kernel/singbox"
+	"github.com/uvian/velum/internal/kernel/xray"
+	"github.com/uvian/velum/internal/metrics"
+	"github.com/uvian/velum/internal/panel"
+	"github.com/uvian/velum/internal/sysinfo"
+	"github.com/uvian/velum/internal/traffic"
 	"github.com/xtls/xray-core/app/usergate"
 	xraycore "github.com/xtls/xray-core/core"
 )
 
 // version 默认值，正式发版通过 -ldflags "-X main.version=v0.4.0" 注入真实版本号。
-var version = "0.4.0"
+var version = "0.5.0"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -858,7 +858,7 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 			"port", node.ServerPort, "users", len(users), "api", apiModeLabel(r.client),
 			"audit_block_rules", len(node.AuditBlockRules))
 		if !slog.Default().Enabled(ctx, slog.LevelInfo) {
-			fmt.Fprintf(os.Stderr, "xboard-core: started tag=%s kernel=%s protocol=%s security=%s network=%s port=%d users=%d api=%s\n",
+			fmt.Fprintf(os.Stderr, "velum: started tag=%s kernel=%s protocol=%s security=%s network=%s port=%d users=%d api=%s\n",
 				node.Tag, k.Name(), node.Protocol, securityLabel(node), node.Network, node.ServerPort, len(users), apiModeLabel(r.client))
 		}
 		if len(users) == 0 {
@@ -883,7 +883,7 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 			"security", securityLabel(node), "network", node.Network, "port", node.ServerPort,
 			"users", len(users), "audit_block_rules", len(node.AuditBlockRules))
 		if !slog.Default().Enabled(ctx, slog.LevelInfo) {
-			fmt.Fprintf(os.Stderr, "xboard-core: reloaded tag=%s kernel=%s protocol=%s security=%s network=%s port=%d users=%d api=%s\n",
+			fmt.Fprintf(os.Stderr, "velum: reloaded tag=%s kernel=%s protocol=%s security=%s network=%s port=%d users=%d api=%s\n",
 				node.Tag, k.Name(), node.Protocol, securityLabel(node), node.Network, node.ServerPort, len(users), apiModeLabel(r.client))
 		}
 		r.maybeProbeRealityLocked(ctx, node)
@@ -1151,7 +1151,7 @@ func requireBearerToken(tokenRef *atomic.Value, next http.Handler) http.Handler 
 			got = strings.TrimSpace(auth[len(prefix):])
 		}
 		if len(got) == 0 || subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
-			w.Header().Set("WWW-Authenticate", `Bearer realm="xboard-core"`)
+			w.Header().Set("WWW-Authenticate", `Bearer realm="velum"`)
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
@@ -1402,8 +1402,17 @@ func needsSingbox(proto string) bool {
 	}
 }
 
+func firstEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
 // runProbe 探测面板实际返回的节点协议、端口、SNI 与可用用户数，供 install.sh 交互确认或运维排障使用。
-// 支持通过 -c 读取现有配置，或通过参数 / 环境变量（XBOARD_API_HOST / XBOARD_API_KEY / XBOARD_NODE_ID / XBOARD_NODE_TYPE）直接探测。
+// 支持通过 -c 读取现有配置，或通过参数 / 环境变量（VELUM_*，兼容 XBOARD_*）直接探测。
 func runProbe(ctx context.Context, args []string, out io.Writer) error {
 	filtered := make([]string, 0, len(args))
 	for _, a := range args {
@@ -1475,23 +1484,23 @@ func runProbe(ctx context.Context, args []string, out io.Writer) error {
 	}
 
 	if apiHost == "" {
-		apiHost = strings.TrimSpace(os.Getenv("XBOARD_API_HOST"))
+		apiHost = firstEnv("VELUM_API_HOST", "XBOARD_API_HOST")
 	}
 	if apiKey == "" {
-		apiKey = strings.TrimSpace(os.Getenv("XBOARD_API_KEY"))
+		apiKey = firstEnv("VELUM_API_KEY", "XBOARD_API_KEY")
 	}
 	if nodeID == 0 {
-		if raw := strings.TrimSpace(os.Getenv("XBOARD_NODE_ID")); raw != "" {
+		if raw := firstEnv("VELUM_NODE_ID", "XBOARD_NODE_ID"); raw != "" {
 			if n, err := strconv.Atoi(raw); err == nil {
 				nodeID = n
 			}
 		}
 	}
 	if nodeType == "" {
-		nodeType = strings.TrimSpace(os.Getenv("XBOARD_NODE_TYPE"))
+		nodeType = firstEnv("VELUM_NODE_TYPE", "XBOARD_NODE_TYPE")
 	}
 	if apiHost == "" || apiKey == "" || nodeID <= 0 {
-		return fmt.Errorf("probe requires -api-host, -api-key (or XBOARD_API_KEY), and -node-id > 0 (or -c config.yaml)")
+		return fmt.Errorf("probe requires -api-host, -api-key (or VELUM_API_KEY), and -node-id > 0 (or -c config.yaml)")
 	}
 	if timeoutSec <= 0 {
 		timeoutSec = 15

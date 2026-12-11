@@ -58,5 +58,5 @@ Audit:
   BlockSyncEverySec: 300   # 定时同步面板主动封禁规则的间隔秒数（带 ETag/304）
   FlushEverySec: 30
   MaxBatch: 500
-  LocalFile: ""            # 可选：填写路径如 /var/log/xboard-core/audit.jsonl 则同时本地滚动落盘
+  LocalFile: ""            # 可选：填写路径如 /var/log/velum/audit.jsonl 则同时本地滚动落盘
   LocalMaxMB: 10

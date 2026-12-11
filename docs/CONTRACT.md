@@ -1,6 +1,6 @@
 # 节点后端 ↔ Xboard 面板 契约对照表
 
-基线：`cedar2025/Xboard` master `e68fec5`（2026-10-29）、`xboard-core` 当前工作树。
+基线：`cedar2025/Xboard` master `e68fec5`（2026-10-29）、`Velum` 当前工作树。
 本表每一行都是**源码核对**结论，不是推测；行号以基线 commit 为准。
 
 ---
