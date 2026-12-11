@@ -113,7 +113,7 @@ router 层的规则是内核自己执行的第一跳判定，与协议、与面�
 
 **决策**：`usergate.Limit` 在给链路套令牌桶之前先把链路登记进 `activeConns`，
 读端收到 EOF/错误或写端出错时减一（`connFlag.once` 保证只减一次）。
-`ActiveConns()` 同时暴露到 `/metrics`（`xboard_core_active_conns`）与面板上报
+`ActiveConns()` 同时暴露到 `/metrics`（`velum_active_conns`）与面板上报
 （`metrics.active_connections`）。补丁失效时这个数字恒为 0，可以被监控直接抓到。
 
 **不做的事**：不把它做成"精确的在线用户数"。UDP/UoT 会复用链路，语义是"当前托管的链路数"，
@@ -137,7 +137,7 @@ router 层的规则是内核自己执行的第一跳判定，与协议、与面�
 ## 3. 代码地图
 
 ```
-cmd/xboard-core/main.go        runner：pull 循环、内核生命周期、上报
+cmd/velum/main.go        runner：pull 循环、内核生命周期、上报
 internal/config                YAML → Conf，含 machine/node 两种模式校验
 internal/panel                 Xboard V2 契约：ETag + msgpack，types.go 是唯一字段真相
 internal/kernel                Kernel 接口 + 按协议路由的 Registry

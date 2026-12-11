@@ -4,7 +4,7 @@ namespace Plugin\AccessAudit\Services;
 
 /**
  * 将插件配置中的 `block_rules`（以及 `violation_rules` 中带 `block:` 前缀的条目）
- * 编译为规范化、去重、排序后的 Xray 路由拦截规则列表，供 xboard-core 定时增量拉取。
+ * 编译为规范化、去重、排序后的 Xray 路由拦截规则列表，供 Velum 定时增量拉取。
  */
 class AuditBlockRules
 {

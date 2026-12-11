@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/config"
-	"github.com/xboard-ng/xboard-core/internal/kernel/xray"
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/config"
+	"github.com/uvian/velum/internal/kernel/xray"
+	"github.com/uvian/velum/internal/panel"
 )
 
 type doctorHostReport struct {
@@ -83,9 +83,9 @@ func readTrimmedFile(path string) string {
 func instanceMetaFromPath(cfgPath string) (inst, svc string) {
 	base := strings.TrimSuffix(filepath.Base(cfgPath), filepath.Ext(cfgPath))
 	if base == "" || base == "config" {
-		return "default", "xboard-core"
+		return "default", "velum"
 	}
-	return base, "xboard-core-" + base
+	return base, "velum-" + base
 }
 
 func checkSystemdActive(svc string) string {
@@ -157,11 +157,11 @@ func checkLocalAPI(ctx context.Context, listen, token string) (healthOK bool, ac
 			continue
 		}
 		switch fields[0] {
-		case "xboard_core_active_conns":
+		case "velum_active_conns", "xboard_core_active_conns":
 			if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
 				activeConns = &v
 			}
-		case "xboard_core_audit_dropped_total":
+		case "velum_audit_dropped_total", "xboard_core_audit_dropped_total":
 			if v, err := strconv.ParseInt(fields[1], 10, 64); err == nil {
 				auditDropped = &v
 			}
@@ -170,7 +170,7 @@ func checkLocalAPI(ctx context.Context, listen, token string) (healthOK bool, ac
 	return healthOK, activeConns, auditDropped
 }
 
-// runDoctor 对本机单个或全部 xboard-core 实例做零依赖全链路体检：
+// runDoctor 对本机单个或全部 velum 实例做零依赖全链路体检：
 // 配置校验、面板实时拉取、REALITY 伪装目标 PQC/证书链探活、时钟偏移（防 REALITY >90s 拒连）、BBR、本地 /healthz 与 /metrics。
 func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	filtered := make([]string, 0, len(args))
@@ -191,7 +191,7 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	)
 	fs.StringVar(&cfgPath, "c", "", "single config yaml path")
 	fs.StringVar(&cfgPath, "config", "", "single config yaml path")
-	fs.StringVar(&cfgDir, "dir", "/etc/xboard-core", "config directory to scan when -all is set")
+	fs.StringVar(&cfgDir, "dir", "/etc/velum", "config directory to scan when -all is set")
 	fs.BoolVar(&scanAll, "all", false, "inspect all *.yaml configs in -dir")
 	fs.BoolVar(&asJSON, "json", false, "output JSON")
 	fs.IntVar(&timeoutSec, "timeout", 12, "per-instance probe timeout seconds")
@@ -233,7 +233,7 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 	if sbPath, err := exec.LookPath("sing-box"); err == nil {
 		host.SingboxBinaryPath = sbPath
 	}
-	if checkSystemdActive("xboard-core-updater.path") == "active" {
+	if checkSystemdActive("velum-updater.path") == "active" {
 		host.UpdaterArmed = true
 	}
 
@@ -386,7 +386,7 @@ func runDoctor(ctx context.Context, args []string, out io.Writer) error {
 		return enc.Encode(report)
 	}
 
-	fmt.Fprintf(out, "=== xboard-core 系统体检 (%s · %s) ===\n", report.Host.Version, report.Host.OSArch)
+	fmt.Fprintf(out, "=== Velum 系统体检 (%s · %s) ===\n", report.Host.Version, report.Host.OSArch)
 	bbrDesc := report.Host.TCPCongestion
 	if bbrDesc == "" {
 		bbrDesc = "n/a"

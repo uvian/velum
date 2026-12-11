@@ -7,7 +7,7 @@
 ## 核心能力
 
 1. **多节点集群视图 + 用户访问环形/柱状可视化画像**：
-   - 接收 `xboard-core` 节点端嗅探（TLS SNI / HTTP Host / QUIC）并窗口聚合后的 gzip 批量访问日志与版本/内核心跳元信息；
+   - 接收 `Velum` 节点端嗅探（TLS SNI / HTTP Host / QUIC）并窗口聚合后的 gzip 批量访问日志与版本/内核心跳元信息；
    - 复用 Xboard 原生 `server.v2` 中间件鉴权（无需额外密钥），并支持 `node_type` 精确归属节点 ID（兼容历史迁移防撞号）；
    - **多节点集群 Bento 状态条**：实时展示每台节点在线状态、版本/过期标示、协议端口与违规占比，点击卡片联动全页筛选；
    - **用户访问地址可视化画像**：选择任意活跃用户，支持 **环形占比图 / 水平柱状图 / 双图并排** 与 **主域名归并 / 完整主机名** 切换，直观洞察单用户高频域名、分布节点与源 IP `/64`；
@@ -22,7 +22,7 @@
    - **一键下发全集群节点无感升级**：向开启了特权分离守卫（`install.sh --enable-auto-upgrade`）的节点下发严格语义版本 `vX.Y.Z`，节点自动完成 SHA-256 校验、`-smoke` 预检、平滑重启与 10 秒 `/healthz` 失败自动回滚。
 4. **零侵入后量子（PQC）订阅增强**：
    - **ClashMeta / Mihomo REALITY**：自动为 `/api/v1/client/subscribe` 返回的 REALITY 节点补齐 `support-x25519mlkem768: true`；
-   - **按 UA 精准注入后量子参数**：配合节点端 `xboard-core -keygen-pqc` 生成的 `pqc_subscription_overrides`，仅对支持后量子特性的现代客户端 UA 注入 `pqv` / `encryption`，老客户端原样返回零断连。
+   - **按 UA 精准注入后量子参数**：配合节点端 `velum -keygen-pqc` 生成的 `pqc_subscription_overrides`，仅对支持后量子特性的现代客户端 UA 注入 `pqv` / `encryption`，老客户端原样返回零断连。
 
 ## 安装与升级
 

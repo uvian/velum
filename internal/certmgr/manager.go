@@ -31,7 +31,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 	"golang.org/x/crypto/acme"
 )
 
@@ -338,7 +338,7 @@ func (m *Manager) issueACME(ctx context.Context, mode, domain, email, providerNa
 		Key:          acctKey,
 		DirectoryURL: dirURL,
 		HTTPClient:   m.opts.HTTPClient,
-		UserAgent:    "xboard-core",
+		UserAgent:    "velum",
 	}
 
 	acct := &acme.Account{}

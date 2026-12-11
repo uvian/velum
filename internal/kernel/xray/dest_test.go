@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // REALITY 的 dest 是"校验失败就把 TLS 连接原样转过去"的目标。

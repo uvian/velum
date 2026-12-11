@@ -14,7 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/gate"
+	"github.com/uvian/velum/internal/gate"
 )
 
 // Config 控制节点侧分用户访问审计的行为。

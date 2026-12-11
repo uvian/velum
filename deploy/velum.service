@@ -1,18 +1,18 @@
 [Unit]
-Description=xboard-core (Xboard Xray-core node backend)
-Documentation=https://github.com/uvian/xboard-core
+Description=Velum (high-performance Xray-core node backend)
+Documentation=https://github.com/uvian/velum
 After=network-online.target nss-lookup.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=xboard-core
-Group=xboard-core
+User=velum
+Group=velum
 # 纵深防御：关闭 Go runtime 侧 MPTCP（CVE-2026-98432）
 Environment=GODEBUG=multipathtcp=0
-WorkingDirectory=/etc/xboard-core
-ExecStart=/usr/local/bin/xboard-core -c /etc/xboard-core/config.yaml
-# SIGHUP 热重载日志级别与 REALITY 过渡兼容开关，不断开在线连接
+WorkingDirectory=/etc/velum
+ExecStart=/usr/local/bin/velum -c /etc/velum/config.yaml
+# SIGHUP 热重载日志级别、出站策略、并发上限与 REALITY 过渡兼容开关，不断开在线连接
 ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3s
@@ -25,8 +25,9 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-LogsDirectory=xboard-core
-ReadWritePaths=/var/log/xboard-core
+LogsDirectory=velum
+StateDirectory=velum
+ReadWritePaths=/var/log/velum /var/lib/velum
 LimitNOFILE=1048576
 MemoryMax=1G
 

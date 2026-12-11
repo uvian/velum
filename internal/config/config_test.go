@@ -173,11 +173,11 @@ gate:
   max_conns_per_user: 256
   max_conns_per_node: 4096
 cert:
-  dir: /var/lib/xboard-core/certs
+  dir: /var/lib/velum/certs
   email: ops@example.com
   http_listen: :8080
   renew_before_days: 20
-  ech_server_keys: "@/etc/xboard-core/ech.pem"
+  ech_server_keys: "@/etc/velum/ech.pem"
 `)
 	c, err := Load(p)
 	if err != nil {
@@ -189,7 +189,7 @@ cert:
 	if c.Gate.MaxConnsPerUser != 256 || c.Gate.MaxConnsPerNode != 4096 {
 		t.Fatalf("expected MaxConnsPerUser=256 MaxConnsPerNode=4096, got %+v", c.Gate)
 	}
-	if c.Cert.Dir != "/var/lib/xboard-core/certs" || c.Cert.Email != "ops@example.com" || c.Cert.HTTPListen != ":8080" || c.Cert.RenewBeforeDays != 20 || c.Cert.ECHServerKeys != "@/etc/xboard-core/ech.pem" {
+	if c.Cert.Dir != "/var/lib/velum/certs" || c.Cert.Email != "ops@example.com" || c.Cert.HTTPListen != ":8080" || c.Cert.RenewBeforeDays != 20 || c.Cert.ECHServerKeys != "@/etc/velum/ech.pem" {
 		t.Fatalf("unexpected cert conf: %+v", c.Cert)
 	}
 
@@ -274,12 +274,23 @@ upgrade:
 		t.Fatalf("unexpected upgrade conf: %+v", c.Upgrade)
 	}
 	t.Setenv("XBOARD_AUTO_UPGRADE", "false")
-	t.Setenv("XBOARD_UPGRADE_TRIGGER_FILE", "/var/lib/xboard-core/custom.want")
+	t.Setenv("XBOARD_UPGRADE_TRIGGER_FILE", "/var/lib/velum/legacy.want")
 	c2, err := Load(p)
 	if err != nil {
-		t.Fatalf("Load env: %v", err)
+		t.Fatalf("Load legacy env: %v", err)
 	}
-	if c2.Upgrade.Enabled || c2.Upgrade.TriggerFile != "/var/lib/xboard-core/custom.want" {
-		t.Fatalf("unexpected upgrade env override: %+v", c2.Upgrade)
+	if c2.Upgrade.Enabled || c2.Upgrade.TriggerFile != "/var/lib/velum/legacy.want" {
+		t.Fatalf("unexpected legacy upgrade env override: %+v", c2.Upgrade)
+	}
+
+	// VELUM_* takes precedence over legacy XBOARD_*
+	t.Setenv("VELUM_AUTO_UPGRADE", "true")
+	t.Setenv("VELUM_UPGRADE_TRIGGER_FILE", "/var/lib/velum/custom.want")
+	c3, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load velum env: %v", err)
+	}
+	if !c3.Upgrade.Enabled || c3.Upgrade.TriggerFile != "/var/lib/velum/custom.want" {
+		t.Fatalf("unexpected velum upgrade env override: %+v", c3.Upgrade)
 	}
 }

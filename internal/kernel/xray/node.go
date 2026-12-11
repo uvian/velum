@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 	"github.com/xtls/xray-core/app/usergate"
 	"github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/features/inbound"

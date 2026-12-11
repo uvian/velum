@@ -39,7 +39,7 @@ jobs:
       - name: govulncheck (Go binary CVE gate)
         run: |
           GOTOOLCHAIN="$(go env GOVERSION)" go install golang.org/x/vuln/cmd/govulncheck@latest
-          "$(go env GOPATH)/bin/govulncheck" -mode=binary ./bin/xboard-core
+          "$(go env GOPATH)/bin/govulncheck" -mode=binary ./bin/velum
 
   php-plugin-lint:
     runs-on: ubuntu-latest
@@ -51,5 +51,5 @@ jobs:
           python3 -m json.tool panel-plugin/AccessAudit/config.json >/dev/null
           python3 -m json.tool deploy/grafana-dashboard.json >/dev/null
           bash -n scripts/install.sh scripts/bump-xray.sh scripts/audit-xray-upgrade.sh scripts/e2e/linux-e2e.sh
-          python3 -c 'import sys; s=open("deploy/prometheus-alerts.yml").read(); assert "XboardCoreDown" in s and "XboardCoreRealityDestDown" in s'
+          python3 -c 'import sys; s=open("deploy/prometheus-alerts.yml").read(); assert "VelumDown" in s and "VelumRealityDestDown" in s'
           node -e 'const fs=require("fs"),vm=require("vm");const h=fs.readFileSync("panel-plugin/AccessAudit/resources/views/dashboard.blade.php","utf8");if(/\sonclick\s*=|\sonchange\s*=|\soninput\s*=/i.test(h))throw new Error("inline handler");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new vm.Script(m[1]);console.log("dashboard JS syntax + XSS hygiene ok")'

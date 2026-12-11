@@ -20,7 +20,7 @@ class ReportController extends Controller
     private const MAX_UINT32 = 4294967295;
 
     /**
-     * 向 xboard-core 下发规范化后的主动封禁规则与可选目标升级版本（支持 ETag / 304 Not Modified）。
+     * 向 Velum 下发规范化后的主动封禁规则与可选目标升级版本（支持 ETag / 304 Not Modified）。
      */
     public function rules(Request $request): JsonResponse|Response
     {
@@ -58,7 +58,7 @@ class ReportController extends Controller
     }
 
     /**
-     * 接收 xboard-core 批量上报的分用户访问审计日志（支持 gzip 压缩）。
+     * 接收 Velum 批量上报的分用户访问审计日志（支持 gzip 压缩）。
      * 已挂载 Xboard 原生 server.v2 中间件，鉴权失败自动拦截。
      */
     public function store(Request $request): JsonResponse
@@ -199,10 +199,10 @@ class ReportController extends Controller
         if ($nodeId <= 0) {
             return;
         }
-        $ver = trim((string) $request->header('X-Xboard-Core-Version', ''));
-        $kern = trim((string) $request->header('X-Xboard-Core-Kernel', ''));
-        $proto = trim((string) $request->header('X-Xboard-Core-Protocol', ''));
-        $cap = trim((string) $request->header('X-Xboard-Core-Upgrade-Cap', ''));
+        $ver = trim((string) ($request->header('X-Velum-Version') ?: $request->header('X-Xboard-Core-Version', '')));
+        $kern = trim((string) ($request->header('X-Velum-Kernel') ?: $request->header('X-Xboard-Core-Kernel', '')));
+        $proto = trim((string) ($request->header('X-Velum-Protocol') ?: $request->header('X-Xboard-Core-Protocol', '')));
+        $cap = trim((string) ($request->header('X-Velum-Upgrade-Cap') ?: $request->header('X-Xboard-Core-Upgrade-Cap', '')));
         if ($ver === '' && $kern === '' && $proto === '') {
             return;
         }

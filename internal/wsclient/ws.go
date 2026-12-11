@@ -120,7 +120,7 @@ func Dial(ctx context.Context, rawURL string, timeout time.Duration, insecure bo
 	b.WriteString("Connection: Upgrade\r\n")
 	fmt.Fprintf(&b, "Sec-WebSocket-Key: %s\r\n", key)
 	b.WriteString("Sec-WebSocket-Version: 13\r\n")
-	b.WriteString("User-Agent: xboard-core/0.2\r\n\r\n")
+	b.WriteString("User-Agent: velum/0.5\r\n\r\n")
 
 	if err := nc.SetDeadline(time.Now().Add(timeout)); err != nil {
 		nc.Close()

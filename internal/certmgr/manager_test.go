@@ -24,7 +24,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // fakeACMEServer 实现最小可用的 RFC 8555 ACME v2 目录/订单/挑战/签发服务端，用于离线全链路单测。

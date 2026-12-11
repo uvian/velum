@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# xboard-core 一键引导式安装 / 协议探测确认 / 同机多节点 / 升级 / 10 秒回滚 / 卸载脚本（Linux amd64 / arm64）
+# velum 一键引导式安装 / 协议探测确认 / 同机多节点 / 升级 / 10 秒回滚 / 卸载脚本（Linux amd64 / arm64）
 #
 # 一键交互式引导安装（支持安装前实时拉取面板协议确认 + 同机多端口独立实例）：
-#   curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash
 #
 # 常用子命令：
 #   sudo bash install.sh --upgrade                     # 升级二进制/镜像并重启全部已部署实例（自动备份 .bak）
@@ -10,26 +10,26 @@
 #   sudo bash install.sh --uninstall [--name <inst>]   # 卸载指定实例或全部实例
 #
 # 同机部署第二个不同端口节点示例（也可直接再次运行交互向导自动引导）：
-#   curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
+#   curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | \
 #     sudo bash -s -- --name node-9 --api-host https://ui.example.com --api-key 'TOKEN' --node-id 9 --node-type trojan
 #
 # 无人值守示例（适合批量部署 / Ansible）：
-#   curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
+#   curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | \
 #     sudo bash -s -- --yes --mode systemd --api-host https://ui.example.com --api-key 'TOKEN' --node-id 8 --node-type vless --audit true --legacy-x25519 false
 set -euo pipefail
 
-REPO="${XBOARD_CORE_REPO:-uvian/xboard-core}"
+REPO="${VELUM_REPO:-uvian/velum}"
 REPO_LOWER="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
-BIN_DST="/usr/local/bin/xboard-core"
-BIN_BAK="/usr/local/bin/xboard-core.bak"
-UPDATER_BIN="/usr/local/sbin/xboard-core-updater"
-UPDATER_SVC="/etc/systemd/system/xboard-core-updater.service"
-UPDATER_PATH="/etc/systemd/system/xboard-core-updater.path"
-CFG_DIR="/etc/xboard-core"
-LOG_DIR="/var/log/xboard-core"
-STATE_DIR="/var/lib/xboard-core"
+BIN_DST="/usr/local/bin/velum"
+BIN_BAK="/usr/local/bin/velum.bak"
+UPDATER_BIN="/usr/local/sbin/velum-updater"
+UPDATER_SVC="/etc/systemd/system/velum-updater.service"
+UPDATER_PATH="/etc/systemd/system/velum-updater.path"
+CFG_DIR="/etc/velum"
+LOG_DIR="/var/log/velum"
+STATE_DIR="/var/lib/velum"
 UPGRADE_TRIGGER="${STATE_DIR}/upgrade.want"
-IMAGE="${XBOARD_CORE_IMAGE:-ghcr.io/${REPO_LOWER}:latest}"
+IMAGE="${VELUM_IMAGE:-ghcr.io/${REPO_LOWER}:latest}"
 
 ACTION="install"
 MODE=""
@@ -68,14 +68,14 @@ PROBED_NEEDS_SINGBOX="false"
 PROBED_API_MODE=""
 
 # 实例派生的路径（由 resolve_instance_paths 填充）
-SVC_NAME="xboard-core"
-SVC_DST="/etc/systemd/system/xboard-core.service"
+SVC_NAME="velum"
+SVC_DST="/etc/systemd/system/velum.service"
 CFG_PATH="${CFG_DIR}/config.yaml"
 AUDIT_LOG="${LOG_DIR}/audit.jsonl"
 CERT_DIR="${STATE_DIR}/certs"
 SINGBOX_DIR="${STATE_DIR}/singbox"
-DOCKER_DIR="/opt/xboard-core"
-CONTAINER_NAME="xboard-core"
+DOCKER_DIR="/opt/velum"
+CONTAINER_NAME="velum"
 
 C_BOLD=$'\033[1m'
 C_GREEN=$'\033[32m'
@@ -100,8 +100,9 @@ usage() {
 
 操作模式:
   (默认)                         交互式引导安装（实时探测面板协议确认，支持同机多实例）
-  --status                       多实例统一状态总览 + 调用 xboard-core -doctor 全链路体检
-  --upgrade                      升级程序/容器镜像（带 -smoke 预检与失败自动回滚）并重启全部实例
+  --status                       多实例统一状态总览 + 调用 velum -doctor 全链路体检
+  --migrate                      一键从旧版 xboard-core 平滑迁移至 Velum（保留配置与证书，失败自动回滚）
+  --upgrade                      升级程序/容器镜像（检测到旧版 xboard-core 自动触发平滑迁移；含 -smoke 与失败自动回滚）
   --rollback                     回滚 systemd 二进制到 ${BIN_BAK} 并重启全部实例
   --enable-auto-upgrade          开启面板 AccessAudit 看板一键无感升级守卫（特权分离 systemd path）
   --disable-auto-upgrade         关闭面板一键无感升级守卫
@@ -139,6 +140,7 @@ need_arg() {
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --status) ACTION="status"; shift ;;
+    --migrate) ACTION="migrate"; shift ;;
     --upgrade) ACTION="upgrade"; shift ;;
     --rollback) ACTION="rollback"; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
@@ -288,40 +290,40 @@ resolve_instance_paths() {
   validate_instance_name "$name"
   if [[ -z "$name" || "$name" == "default" ]]; then
     INSTANCE_NAME="default"
-    SVC_NAME="xboard-core"
-    SVC_DST="/etc/systemd/system/xboard-core.service"
+    SVC_NAME="velum"
+    SVC_DST="/etc/systemd/system/velum.service"
     CFG_PATH="${CFG_DIR}/config.yaml"
     AUDIT_LOG="${LOG_DIR}/audit.jsonl"
     CERT_DIR="${STATE_DIR}/certs"
     SINGBOX_DIR="${STATE_DIR}/singbox"
-    DOCKER_DIR="/opt/xboard-core"
-    CONTAINER_NAME="xboard-core"
+    DOCKER_DIR="/opt/velum"
+    CONTAINER_NAME="velum"
   else
     INSTANCE_NAME="$name"
-    SVC_NAME="xboard-core-${name}"
-    SVC_DST="/etc/systemd/system/xboard-core-${name}.service"
+    SVC_NAME="velum-${name}"
+    SVC_DST="/etc/systemd/system/velum-${name}.service"
     CFG_PATH="${CFG_DIR}/${name}.yaml"
     AUDIT_LOG="${LOG_DIR}/audit-${name}.jsonl"
     CERT_DIR="${STATE_DIR}/certs-${name}"
     SINGBOX_DIR="${STATE_DIR}/singbox-${name}"
-    DOCKER_DIR="/opt/xboard-core-${name}"
-    CONTAINER_NAME="xboard-core-${name}"
+    DOCKER_DIR="/opt/velum-${name}"
+    CONTAINER_NAME="velum-${name}"
   fi
 }
 
 list_systemd_services() {
   local f base
-  for f in /etc/systemd/system/xboard-core.service /etc/systemd/system/xboard-core-*.service; do
+  for f in /etc/systemd/system/velum.service /etc/systemd/system/velum-*.service; do
     [[ -f "$f" ]] || continue
     base="$(basename "$f" .service)"
-    [[ "$base" == "xboard-core-updater" ]] && continue
+    [[ "$base" == "velum-updater" ]] && continue
     printf '%s\n' "$base"
   done
 }
 
 list_docker_dirs() {
   local d
-  for d in /opt/xboard-core /opt/xboard-core-*; do
+  for d in /opt/velum /opt/velum-*; do
     [[ -f "${d}/docker-compose.yml" ]] || continue
     printf '%s\n' "$d"
   done
@@ -342,10 +344,10 @@ port_is_claimed() {
       return 0
     fi
   done
-  for f in /opt/xboard-core/.env /opt/xboard-core-*/.env; do
+  for f in /opt/velum/.env /opt/velum-*/.env; do
     [[ -f "$f" ]] || continue
     [[ -n "$exclude_env" && "$f" == "$exclude_env" ]] && continue
-    if grep -Eq "^XBOARD_API_LISTEN=.*:${port}[\"']?$" "$f" 2>/dev/null; then
+    if grep -Eq "^(VELUM|XBOARD)_API_LISTEN=.*:${port}[\"']?$" "$f" 2>/dev/null; then
       return 0
     fi
   done
@@ -367,7 +369,7 @@ pick_free_api_listen() {
   fi
   if [[ -f "${DOCKER_DIR}/.env" ]]; then
     local existing_env=""
-    existing_env="$(awk -F= '/^XBOARD_API_LISTEN=/ {gsub(/["'\''[:space:]]/, "", $2); print $2; exit}' "${DOCKER_DIR}/.env" 2>/dev/null || true)"
+    existing_env="$(awk -F= '/^(VELUM|XBOARD)_API_LISTEN=/ {gsub(/["'\''[:space:]]/, "", $2); print $2; exit}' "${DOCKER_DIR}/.env" 2>/dev/null || true)"
     if [[ -n "$existing_env" ]]; then
       API_LISTEN="$existing_env"
       return 0
@@ -394,17 +396,17 @@ extract_default_panel_creds() {
     f="${CFG_DIR}/config.yaml"
     DEFAULT_HOST="$(awk '/^[^[:space:]#]/ {sec=$1} (sec=="node:" || sec=="machine:") && /^[[:space:]]*api_host:[[:space:]]*/ {sub(/^[[:space:]]*api_host:[[:space:]]*/, ""); gsub(/^[\x27"]|[\x27"]$/, ""); print; exit}' "$f" 2>/dev/null || true)"
     DEFAULT_KEY="$(awk '/^[^[:space:]#]/ {sec=$1} (sec=="node:" || sec=="machine:") && /^[[:space:]]*(api_key|token):[[:space:]]*/ {sub(/^[[:space:]]*(api_key|token):[[:space:]]*/, ""); gsub(/^[\x27"]|[\x27"]$/, ""); gsub(/\x27\x27/, "\x27"); print; exit}' "$f" 2>/dev/null || true)"
-  elif [[ -f "/opt/xboard-core/.env" ]]; then
-    f="/opt/xboard-core/.env"
-    DEFAULT_HOST="$(awk -F= '/^XBOARD_API_HOST=/ {sub(/^XBOARD_API_HOST=/, ""); gsub(/^"|"$/, ""); print; exit}' "$f" 2>/dev/null || true)"
-    DEFAULT_KEY="$(awk -F= '/^XBOARD_API_KEY=/ {sub(/^XBOARD_API_KEY=/, ""); gsub(/^"|"$/, ""); gsub(/\\"/, "\""); gsub(/\\\$/, "$"); gsub(/\\\\/, "\\"); print; exit}' "$f" 2>/dev/null || true)"
+  elif [[ -f "/opt/velum/.env" ]]; then
+    f="/opt/velum/.env"
+    DEFAULT_HOST="$(awk -F= '/^(VELUM|XBOARD)_API_HOST=/ {sub(/^(VELUM|XBOARD)_API_HOST=/, ""); gsub(/^"|"$/, ""); print; exit}' "$f" 2>/dev/null || true)"
+    DEFAULT_KEY="$(awk -F= '/^(VELUM|XBOARD)_API_KEY=/ {sub(/^(VELUM|XBOARD)_API_KEY=/, ""); gsub(/^"|"$/, ""); gsub(/\\"/, "\""); gsub(/\\\$/, "$"); gsub(/\\\\/, "\\"); print; exit}' "$f" 2>/dev/null || true)"
   fi
 }
 
 download_release_binary() {
   local dst="$1" arch base_url bin_name
   arch="$(detect_arch)"
-  bin_name="xboard-core-linux-${arch}"
+  bin_name="velum-linux-${arch}"
   if [[ "$VERSION" == "latest" ]]; then
     base_url="https://github.com/${REPO}/releases/latest/download"
   else
@@ -441,11 +443,11 @@ stage_binary() {
   [[ -n "${TMP_DL_DIR:-}" && -d "${TMP_DL_DIR:-}" ]] || TMP_DL_DIR="$(mktemp -d)"
   if [[ -n "$LOCAL_BIN" ]]; then
     [[ -x "$LOCAL_BIN" ]] || die "找不到可执行文件 ${LOCAL_BIN}"
-    install -m 0755 "$LOCAL_BIN" "${TMP_DL_DIR}/xboard-core"
+    install -m 0755 "$LOCAL_BIN" "${TMP_DL_DIR}/velum"
   else
-    download_release_binary "${TMP_DL_DIR}/xboard-core"
+    download_release_binary "${TMP_DL_DIR}/velum"
   fi
-  STAGED_BIN="${TMP_DL_DIR}/xboard-core"
+  STAGED_BIN="${TMP_DL_DIR}/velum"
 }
 
 run_probe_once() {
@@ -459,13 +461,13 @@ run_probe_once() {
   [[ -n "$probe_mach" ]] && args+=("-machine-id" "$probe_mach")
 
   if [[ "$MODE" == "docker" && -z "$LOCAL_BIN" ]]; then
-    if ! raw="$(docker run --rm --network host -e XBOARD_API_KEY="$API_KEY" "$IMAGE" "${args[@]}" 2>"$err_file")"; then
+    if ! raw="$(docker run --rm --network host -e VELUM_API_KEY="$API_KEY" "$IMAGE" "${args[@]}" 2>"$err_file")"; then
       PROBE_ERR="$(cat "$err_file" 2>/dev/null || true)"
       return 1
     fi
   else
     stage_binary
-    if ! raw="$(XBOARD_API_KEY="$API_KEY" "$STAGED_BIN" "${args[@]}" 2>"$err_file")"; then
+    if ! raw="$(VELUM_API_KEY="$API_KEY" "$STAGED_BIN" "${args[@]}" 2>"$err_file")"; then
       PROBE_ERR="$(cat "$err_file" 2>/dev/null || true)"
       return 1
     fi
@@ -492,8 +494,8 @@ check_port_conflict() {
   local hits=""
   hits="$(ss -lntup 2>/dev/null | awk -v p="$port" '$5 ~ ("(:|\\])" p "$") {print $1, $5, $7}' | sort -u || true)"
   [[ -n "$hits" ]] || return 0
-  if [[ "$INSTANCE_NAME" == "default" && -f "$SVC_DST" ]] && printf '%s' "$hits" | grep -q 'xboard-core'; then
-    warn "端口 ${port} 当前正由现有 xboard-core 占用（覆盖重装后将自动平滑重启接管）。"
+  if [[ "$INSTANCE_NAME" == "default" && -f "$SVC_DST" ]] && printf '%s' "$hits" | grep -q 'velum'; then
+    warn "端口 ${port} 当前正由现有 velum 占用（覆盖重装后将自动平滑重启接管）。"
   else
     warn "端口 ${port} 当前已被占用："
     printf '%s\n' "$hits" | sed 's/^/    /'
@@ -617,15 +619,15 @@ probe_and_confirm() {
 write_systemd_unit() {
   cat > "$SVC_DST" <<UNIT
 [Unit]
-Description=xboard-core (${INSTANCE_NAME}) (Xboard Xray-core node backend)
-Documentation=https://github.com/uvian/xboard-core
+Description=Velum (${INSTANCE_NAME}) (Xboard Xray-core node backend)
+Documentation=https://github.com/uvian/velum
 After=network-online.target nss-lookup.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=xboard-core
-Group=xboard-core
+User=velum
+Group=velum
 # 纵深防御：关闭 Go runtime 侧 MPTCP（CVE-2026-98432）
 Environment=GODEBUG=multipathtcp=0
 WorkingDirectory=${CFG_DIR}
@@ -643,8 +645,8 @@ NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-LogsDirectory=xboard-core
-StateDirectory=xboard-core
+LogsDirectory=velum
+StateDirectory=velum
 ReadWritePaths=${LOG_DIR} ${STATE_DIR}
 LimitNOFILE=1048576
 MemoryMax=1G
@@ -664,10 +666,10 @@ do_rollback() {
     units=("$SVC_NAME")
   else
     mapfile -t units < <(list_systemd_services)
-    [[ ${#units[@]} -gt 0 ]] || units=("xboard-core")
+    [[ ${#units[@]} -gt 0 ]] || units=("velum")
   fi
 
-  info "回滚 xboard-core 二进制到上一版本（影响实例：${units[*]}）..."
+  info "回滚 velum 二进制到上一版本（影响实例：${units[*]}）..."
   local u
   for u in "${units[@]}"; do
     systemctl stop "$u" || true
@@ -701,7 +703,7 @@ do_uninstall() {
     local remaining
     remaining="$(list_systemd_services | wc -l | tr -d ' ')"
     if [[ "$remaining" == "0" ]]; then
-      systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+      systemctl disable --now velum-updater.path 2>/dev/null || true
       rm -f "$UPDATER_PATH" "$UPDATER_SVC" "$UPDATER_BIN" "$UPGRADE_TRIGGER" "$BIN_DST" "$BIN_BAK"
       systemctl daemon-reload 2>/dev/null || true
       ok "已无剩余 systemd 实例，已清理二进制与自动升级守卫"
@@ -726,8 +728,8 @@ do_uninstall() {
     if [[ "$ans" != "a" && "$ans" != "A" ]]; then
       [[ "$ans" =~ ^[0-9]+$ && "$ans" -ge 1 && "$ans" -le ${#units[@]} ]] || die "无效序号: $ans"
       local picked="${units[$((ans - 1))]}"
-      local inst="${picked#xboard-core-}"
-      [[ "$picked" == "xboard-core" ]] && inst="default"
+      local inst="${picked#velum-}"
+      [[ "$picked" == "velum" ]] && inst="default"
       INSTANCE_EXPLICIT=1
       INSTANCE_NAME="$inst"
       do_uninstall
@@ -742,7 +744,7 @@ do_uninstall() {
     rm -f "/etc/systemd/system/${u}.service"
   done
   if [[ ${#units[@]} -gt 0 ]]; then
-    systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+    systemctl disable --now velum-updater.path 2>/dev/null || true
     rm -f "$UPDATER_PATH" "$UPDATER_SVC" "$UPDATER_BIN" "$UPGRADE_TRIGGER" "$BIN_DST" "$BIN_BAK"
     systemctl daemon-reload
     ok "已移除全部 systemd 服务、升级守卫与二进制（配置文件保留在 ${CFG_DIR}/）"
@@ -779,14 +781,14 @@ install_singbox_binary() {
   [[ -x "$bin_src" ]] || die "解压包中未找到 sing-box 可执行文件"
   "$bin_src" version >/dev/null || die "sing-box 自检失败，拒绝安装"
   install -m 0755 "$bin_src" /usr/local/bin/sing-box
-  ok "官方 sing-box ${tag} 已安装至 /usr/local/bin/sing-box（子进程隔离，不影响 xboard-core 主二进制安全边界）"
+  ok "官方 sing-box ${tag} 已安装至 /usr/local/bin/sing-box（子进程隔离，不影响 velum 主二进制安全边界）"
 }
 
 install_updater_units() {
-  install -d -m 0750 -o xboard-core -g xboard-core "$STATE_DIR"
+  install -d -m 0750 -o velum -g velum "$STATE_DIR"
   cat > "$UPDATER_BIN" <<UPDATER
 #!/usr/bin/env bash
-# xboard-core 特权分离无感升级执行器（仅接受严格 vX.Y.Z 稳定版，强制 SHA256 + -smoke 预检 + 10 秒 /healthz 失败自动回滚）
+# velum 特权分离无感升级执行器（仅接受严格 vX.Y.Z 稳定版，强制 SHA256 + -smoke 预检 + 10 秒 /healthz 失败自动回滚）
 set -euo pipefail
 
 REPO="${REPO}"
@@ -799,7 +801,7 @@ TARGET_VER="\$(tr -d '[:space:]' < "\$TRIGGER_FILE" || true)"
 rm -f "\$TRIGGER_FILE"
 
 if [[ ! "\$TARGET_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\$ ]]; then
-  echo "xboard-core-updater: rejected invalid target version: \${TARGET_VER}" >&2
+  echo "velum-updater: rejected invalid target version: \${TARGET_VER}" >&2
   exit 0
 fi
 
@@ -809,29 +811,29 @@ if [[ -x "\$BIN_DST" ]]; then
   [[ "\$CUR_VER" == v* ]] || CUR_VER="v\${CUR_VER}"
 fi
 if [[ "\$CUR_VER" == "\$TARGET_VER" ]]; then
-  echo "xboard-core-updater: already at \${TARGET_VER}"
+  echo "velum-updater: already at \${TARGET_VER}"
   exit 0
 fi
 
 case "\$(uname -m)" in
   x86_64|amd64) ARCH="amd64" ;;
   aarch64|arm64) ARCH="arm64" ;;
-  *) echo "xboard-core-updater: unsupported arch \$(uname -m)" >&2; exit 1 ;;
+  *) echo "velum-updater: unsupported arch \$(uname -m)" >&2; exit 1 ;;
 esac
 
 TMP_DIR="\$(mktemp -d)"
 trap 'rm -rf "\$TMP_DIR"' EXIT
-BIN_NAME="xboard-core-linux-\${ARCH}"
+BIN_NAME="velum-linux-\${ARCH}"
 BASE_URL="https://github.com/\${REPO}/releases/download/\${TARGET_VER}"
 
-echo "xboard-core-updater: downloading \${BIN_NAME} (\${TARGET_VER})..."
+echo "velum-updater: downloading \${BIN_NAME} (\${TARGET_VER})..."
 curl -fSL --retry 3 --connect-timeout 15 -o "\${TMP_DIR}/\${BIN_NAME}" "\${BASE_URL}/\${BIN_NAME}"
 curl -fsSL --retry 2 --connect-timeout 10 -o "\${TMP_DIR}/SHA256SUMS.txt" "\${BASE_URL}/SHA256SUMS.txt"
 
 EXPECTED="\$(awk -v f="\$BIN_NAME" '\$2 == f || \$2 == "*"f {print \$1; exit}' "\${TMP_DIR}/SHA256SUMS.txt")"
-[[ -n "\$EXPECTED" ]] || { echo "xboard-core-updater: checksum missing for \${BIN_NAME}" >&2; exit 1; }
+[[ -n "\$EXPECTED" ]] || { echo "velum-updater: checksum missing for \${BIN_NAME}" >&2; exit 1; }
 ACTUAL="\$(sha256sum "\${TMP_DIR}/\${BIN_NAME}" | awk '{print \$1}')"
-[[ "\$ACTUAL" == "\$EXPECTED" ]] || { echo "xboard-core-updater: SHA256 mismatch!" >&2; exit 1; }
+[[ "\$ACTUAL" == "\$EXPECTED" ]] || { echo "velum-updater: SHA256 mismatch!" >&2; exit 1; }
 
 chmod 0755 "\${TMP_DIR}/\${BIN_NAME}"
 "\${TMP_DIR}/\${BIN_NAME}" -version >/dev/null
@@ -841,10 +843,10 @@ chmod 0755 "\${TMP_DIR}/\${BIN_NAME}"
 install -m 0755 "\${TMP_DIR}/\${BIN_NAME}" "\${BIN_DST}.new"
 mv -f "\${BIN_DST}.new" "\$BIN_DST"
 
-mapfile -t UNITS < <(for f in /etc/systemd/system/xboard-core.service /etc/systemd/system/xboard-core-*.service; do
+mapfile -t UNITS < <(for f in /etc/systemd/system/velum.service /etc/systemd/system/velum-*.service; do
   [[ -f "\$f" ]] || continue
   b="\$(basename "\$f" .service)"
-  [[ "\$b" == "xboard-core-updater" ]] && continue
+  [[ "\$b" == "velum-updater" ]] && continue
   printf '%s\n' "\$b"
 done)
 
@@ -861,8 +863,8 @@ for _ in \$(seq 1 5); do
       FAILED=1
       break
     fi
-    cfg="/etc/xboard-core/config.yaml"
-    [[ "\$u" != "xboard-core" ]] && cfg="/etc/xboard-core/\${u#xboard-core-}.yaml"
+    cfg="/etc/velum/config.yaml"
+    [[ "\$u" != "velum" ]] && cfg="/etc/velum/\${u#velum-}.yaml"
     listen="\$(awk '/^[[:space:]]*listen:[[:space:]]*/ {gsub(/["'\''[:space:]]/, "", \$2); print \$2; exit}' "\$cfg" 2>/dev/null || true)"
     if [[ -n "\$listen" ]] && command -v curl >/dev/null 2>&1; then
       if ! curl -fsS --max-time 2 "http://\${listen}/healthz" >/dev/null 2>&1; then
@@ -875,7 +877,7 @@ for _ in \$(seq 1 5); do
 done
 
 if [[ "\$FAILED" -ne 0 ]]; then
-  echo "xboard-core-updater: health check failed after upgrade to \${TARGET_VER}; rolling back to \${BIN_BAK}!" >&2
+  echo "velum-updater: health check failed after upgrade to \${TARGET_VER}; rolling back to \${BIN_BAK}!" >&2
   if [[ -x "\$BIN_BAK" ]]; then
     cp -a "\$BIN_BAK" "\$BIN_DST"
     for u in "\${UNITS[@]}"; do
@@ -884,14 +886,14 @@ if [[ "\$FAILED" -ne 0 ]]; then
   fi
   exit 1
 fi
-echo "xboard-core-updater: upgraded all instances (\${UNITS[*]}) to \${TARGET_VER} successfully."
+echo "velum-updater: upgraded all instances (\${UNITS[*]}) to \${TARGET_VER} successfully."
 UPDATER
   chmod 0750 "$UPDATER_BIN"
   chown root:root "$UPDATER_BIN"
 
   cat > "$UPDATER_SVC" <<USVC
 [Unit]
-Description=xboard-core privilege-separated seamless upgrader
+Description=Velum privilege-separated seamless upgrader
 After=network-online.target
 Wants=network-online.target
 
@@ -904,18 +906,18 @@ USVC
 
   cat > "$UPDATER_PATH" <<UPATH
 [Unit]
-Description=Watch xboard-core panel-requested upgrade trigger
+Description=Watch velum panel-requested upgrade trigger
 
 [Path]
 PathExists=${UPGRADE_TRIGGER}
-Unit=xboard-core-updater.service
+Unit=velum-updater.service
 
 [Install]
 WantedBy=multi-user.target
 UPATH
   chmod 0644 "$UPDATER_PATH"
   systemctl daemon-reload
-  systemctl enable --now xboard-core-updater.path
+  systemctl enable --now velum-updater.path
 }
 
 toggle_auto_upgrade() {
@@ -925,8 +927,8 @@ toggle_auto_upgrade() {
     [[ -f "$f" ]] && cfgs+=("$f")
   done
   if [[ "$want" == "true" ]]; then
-    if ! id -u xboard-core >/dev/null 2>&1; then
-      die "未检测到 xboard-core 安装，请先安装服务"
+    if ! id -u velum >/dev/null 2>&1; then
+      die "未检测到 velum 安装，请先安装服务"
     fi
     install_updater_units
     for f in "${cfgs[@]}"; do
@@ -944,7 +946,7 @@ toggle_auto_upgrade() {
         if grep -Eq '^ReadWritePaths=' "$ufile"; then
           sed -i -E "s|^(ReadWritePaths=.*)$|\1 ${STATE_DIR}|" "$ufile"
         else
-          sed -i -E "/^ProtectSystem=/a StateDirectory=xboard-core\nReadWritePaths=${STATE_DIR}" "$ufile"
+          sed -i -E "/^ProtectSystem=/a StateDirectory=velum\nReadWritePaths=${STATE_DIR}" "$ufile"
         fi
         need_reload=1
       fi
@@ -953,9 +955,9 @@ toggle_auto_upgrade() {
     while IFS= read -r u; do
       [[ -n "$u" ]] && systemctl restart "$u" || true
     done < <(list_systemd_services)
-    ok "已开启面板 AccessAudit 一键无感升级守卫（xboard-core-updater.path 已启用，全部实例已重载）"
+    ok "已开启面板 AccessAudit 一键无感升级守卫（velum-updater.path 已启用，全部实例已重载）"
   else
-    systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+    systemctl disable --now velum-updater.path 2>/dev/null || true
     rm -f "$UPDATER_PATH" "$UPDATER_SVC" "$UPDATER_BIN" "$UPGRADE_TRIGGER"
     systemctl daemon-reload 2>/dev/null || true
     for f in "${cfgs[@]}"; do
@@ -972,11 +974,11 @@ toggle_auto_upgrade() {
 }
 
 do_status() {
-  info "xboard-core 多实例状态总览"
+  info "velum 多实例状态总览"
   local bin_ver="未安装"
   [[ -x "$BIN_DST" ]] && bin_ver="$("$BIN_DST" -version 2>/dev/null || echo unknown)"
   local updater_st="disabled"
-  systemctl is-active --quiet xboard-core-updater.path 2>/dev/null && updater_st="armed"
+  systemctl is-active --quiet velum-updater.path 2>/dev/null && updater_st="armed"
   printf '  二进制版本 : %s (%s)\n' "$bin_ver" "$BIN_DST"
   printf '  无感升级守卫: %s\n' "$updater_st"
   printf '  sing-box   : %s\n\n' "$(command -v sing-box 2>/dev/null || echo '未安装')"
@@ -999,7 +1001,7 @@ do_status() {
       fi
       rst="$(systemctl show "$u" -p NRestarts --value 2>/dev/null || echo 0)"
       cfg="${CFG_DIR}/config.yaml"
-      [[ "$u" != "xboard-core" ]] && cfg="${CFG_DIR}/${u#xboard-core-}.yaml"
+      [[ "$u" != "velum" ]] && cfg="${CFG_DIR}/${u#velum-}.yaml"
       listen="$(awk '/^[[:space:]]*listen:[[:space:]]*/ {gsub(/["'\''[:space:]]/, "", $2); print $2; exit}' "$cfg" 2>/dev/null || echo '-')"
       hz="fail"
       if [[ "$listen" != "-" ]] && command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://${listen}/healthz" >/dev/null 2>&1; then
@@ -1026,6 +1028,202 @@ do_status() {
   fi
 }
 
+list_legacy_systemd_services() {
+  local f base
+  for f in /etc/systemd/system/xboard-core.service /etc/systemd/system/xboard-core-*.service; do
+    [[ -f "$f" ]] || continue
+    base="$(basename "$f" .service)"
+    [[ "$base" == "xboard-core-updater" ]] && continue
+    printf '%s\n' "$base"
+  done
+}
+
+list_legacy_docker_dirs() {
+  local d
+  for d in /opt/xboard-core /opt/xboard-core-*; do
+    [[ -f "${d}/docker-compose.yml" ]] || continue
+    printf '%s\n' "$d"
+  done
+}
+
+has_legacy_xboard_core() {
+  local -a ls_units=() ls_ddirs=()
+  mapfile -t ls_units < <(list_legacy_systemd_services)
+  mapfile -t ls_ddirs < <(list_legacy_docker_dirs)
+  if [[ ${#ls_units[@]} -gt 0 || ${#ls_ddirs[@]} -gt 0 ]]; then
+    return 0
+  fi
+  local f
+  for f in /etc/xboard-core/*.yaml; do
+    [[ -f "$f" ]] && return 0
+  done
+  return 1
+}
+
+do_migrate_from_xboard_core() {
+  local -a legacy_units=() legacy_ddirs=() legacy_cfgs=()
+  mapfile -t legacy_units < <(list_legacy_systemd_services)
+  mapfile -t legacy_ddirs < <(list_legacy_docker_dirs)
+  local f
+  for f in /etc/xboard-core/*.yaml; do
+    [[ -f "$f" ]] && legacy_cfgs+=("$f")
+  done
+
+  if [[ ${#legacy_units[@]} -eq 0 && ${#legacy_cfgs[@]} -eq 0 && ${#legacy_ddirs[@]} -eq 0 ]]; then
+    die "未检测到旧版 xboard-core 安装（/etc/xboard-core 或 /opt/xboard-core），无需迁移"
+  fi
+
+  info "开始将旧版 xboard-core 平滑迁移至 Velum（原配置备份保留在 /etc/xboard-core，异常自动回滚）..."
+
+  if [[ ${#legacy_units[@]} -gt 0 || ${#legacy_cfgs[@]} -gt 0 ]]; then
+    stage_binary
+    info "执行 Velum 新二进制迁移前 -smoke 多协议自检..."
+    "$STAGED_BIN" -smoke >/dev/null || die "Velum -smoke 预检未通过，已中止迁移（现有 xboard-core 不受影响）"
+    ok "Velum -smoke 预检通过 ($("$STAGED_BIN" -version 2>/dev/null || echo unknown))"
+
+    if ! id -u velum >/dev/null 2>&1; then
+      useradd --system --no-create-home --shell /usr/sbin/nologin velum
+    fi
+    install -d -m 0750 -o root -g velum "$CFG_DIR"
+    install -d -m 0750 -o velum -g velum "$LOG_DIR" "$STATE_DIR"
+
+    # 复制证书与 sing-box 状态目录（排除旧 upgrade.want）
+    if [[ -d /var/lib/xboard-core ]]; then
+      local item base_item
+      for item in /var/lib/xboard-core/*; do
+        [[ -e "$item" ]] || continue
+        base_item="$(basename "$item")"
+        [[ "$base_item" == "upgrade.want" ]] && continue
+        cp -a "$item" "${STATE_DIR}/"
+      done
+      chown -R velum:velum "$STATE_DIR"
+    fi
+
+    install -m 0755 "$STAGED_BIN" "${BIN_DST}.new"
+    mv -f "${BIN_DST}.new" "$BIN_DST"
+
+    local want_updater=0
+    systemctl is-active --quiet xboard-core-updater.path 2>/dev/null && want_updater=1
+    systemctl is-enabled --quiet xboard-core-updater.path 2>/dev/null && want_updater=1
+
+    local -a new_units=()
+    local cfg base inst
+    for cfg in "${legacy_cfgs[@]}"; do
+      base="$(basename "$cfg" .yaml)"
+      inst="$base"
+      [[ "$base" == "config" ]] && inst="default"
+      resolve_instance_paths "$inst"
+      cp -a "$cfg" "$CFG_PATH"
+      sed -i \
+        -e 's|/var/log/xboard-core|/var/log/velum|g' \
+        -e 's|/var/lib/xboard-core|/var/lib/velum|g' \
+        -e 's|/etc/xboard-core|/etc/velum|g' \
+        "$CFG_PATH"
+      chown root:velum "$CFG_PATH"
+      chmod 0640 "$CFG_PATH"
+      if grep -Eq '^[[:space:]]*enabled:[[:space:]]*true' <(awk '/^upgrade:/,/^[^[:space:]]/' "$CFG_PATH" 2>/dev/null); then
+        want_updater=1
+      fi
+      write_systemd_unit
+      new_units+=("$SVC_NAME")
+    done
+
+    if [[ "$want_updater" -eq 1 ]]; then
+      install_updater_units
+    fi
+
+    # 暂停旧服务 → 启动 Velum 服务 → 10 秒内验证全部 /healthz，任一失败即刻回滚回 xboard-core
+    info "切换 systemd 服务：停止 xboard-core* 并启动 Velum*..."
+    systemctl stop xboard-core-updater.path 2>/dev/null || true
+    local u
+    for u in "${legacy_units[@]}"; do
+      systemctl stop "$u" || true
+    done
+    systemctl daemon-reload
+    for u in "${new_units[@]}"; do
+      systemctl enable "$u" >/dev/null 2>&1 || true
+      systemctl restart "$u" || true
+    done
+
+    local failed=0 listen cfg_chk
+    for _ in $(seq 1 5); do
+      sleep 2
+      failed=0
+      for u in "${new_units[@]}"; do
+        if ! systemctl is-active --quiet "$u"; then
+          failed=1
+          break
+        fi
+        cfg_chk="${CFG_DIR}/config.yaml"
+        [[ "$u" != "velum" ]] && cfg_chk="${CFG_DIR}/${u#velum-}.yaml"
+        listen="$(awk '/^[[:space:]]*listen:[[:space:]]*/ {gsub(/["'\''[:space:]]/, "", $2); print $2; exit}' "$cfg_chk" 2>/dev/null || true)"
+        if [[ -n "$listen" ]] && command -v curl >/dev/null 2>&1; then
+          if ! curl -fsS --max-time 2 "http://${listen}/healthz" >/dev/null 2>&1; then
+            failed=1
+            break
+          fi
+        fi
+      done
+      [[ "$failed" -eq 0 ]] && break
+    done
+
+    if [[ "$failed" -ne 0 ]]; then
+      warn "迁移后 Velum 健康检查未通过，正在自动回滚恢复旧版 xboard-core 服务！"
+      for u in "${new_units[@]}"; do
+        systemctl disable --now "$u" 2>/dev/null || true
+      done
+      for u in "${legacy_units[@]}"; do
+        systemctl restart "$u" || true
+      done
+      [[ "$want_updater" -eq 1 ]] && systemctl start xboard-core-updater.path 2>/dev/null || true
+      die "迁移失败并已安全回滚至 xboard-core；请检查 journalctl -u velum* -n 40"
+    fi
+
+    # 全部健康后再清理旧 systemd 单元与旧二进制（保留 /etc/xboard-core 仅作只读备份）
+    systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+    rm -f /etc/systemd/system/xboard-core-updater.path /etc/systemd/system/xboard-core-updater.service /usr/local/sbin/xboard-core-updater /var/lib/xboard-core/upgrade.want
+    for u in "${legacy_units[@]}"; do
+      systemctl disable "$u" 2>/dev/null || true
+      rm -f "/etc/systemd/system/${u}.service"
+    done
+    rm -f /usr/local/bin/xboard-core /usr/local/bin/xboard-core.bak
+    systemctl daemon-reload
+    ok "systemd 实例已全部平滑迁移至 Velum (${new_units[*]})，原配置备份保留在 /etc/xboard-core/"
+  fi
+
+  if [[ ${#legacy_ddirs[@]} -gt 0 ]] && command -v docker >/dev/null 2>&1; then
+    local ld nd suffix
+    for ld in "${legacy_ddirs[@]}"; do
+      if [[ "$ld" == "/opt/xboard-core" ]]; then
+        nd="/opt/velum"
+      else
+        suffix="${ld#/opt/xboard-core-}"
+        nd="/opt/velum-${suffix}"
+      fi
+      info "迁移 Docker Compose 实例：${ld} -> ${nd}..."
+      mkdir -p "$nd"
+      cp -a "${ld}/." "$nd/"
+      sed -i \
+        -e 's|ghcr.io/uvian/xboard-core|ghcr.io/uvian/velum|g' \
+        -e 's|xboard-core|velum|g' \
+        "${nd}/docker-compose.yml"
+      if [[ -f "${nd}/.env" ]]; then
+        sed -i \
+          -e 's|^XBOARD_|VELUM_|g' \
+          -e 's|/var/log/xboard-core|/var/log/velum|g' \
+          -e 's|/var/lib/xboard-core|/var/lib/velum|g' \
+          "${nd}/.env"
+        chmod 0600 "${nd}/.env"
+      fi
+      (cd "$ld" && docker compose down) || true
+      (cd "$nd" && docker compose pull && docker compose up -d)
+      ok "Docker 实例已迁移至 ${nd}"
+    done
+  fi
+
+  do_status
+}
+
 do_upgrade() {
   local -a units=() ddirs=()
   if [[ "$INSTANCE_EXPLICIT" -eq 1 ]]; then
@@ -1035,6 +1233,12 @@ do_upgrade() {
   else
     mapfile -t units < <(list_systemd_services)
     mapfile -t ddirs < <(list_docker_dirs)
+  fi
+
+  if [[ ${#units[@]} -eq 0 && ${#ddirs[@]} -eq 0 ]] && has_legacy_xboard_core; then
+    warn "未检测到 Velum 实例，但检测到旧版 xboard-core 安装，自动进入平滑迁移流程..."
+    do_migrate_from_xboard_core
+    return 0
   fi
 
   if [[ ${#units[@]} -eq 0 && ${#ddirs[@]} -gt 0 ]]; then
@@ -1060,7 +1264,7 @@ do_upgrade() {
   if [[ ${#units[@]} -eq 0 ]]; then
     resolve_instance_paths "default"
     write_systemd_unit
-    units=("xboard-core")
+    units=("velum")
   fi
   systemctl daemon-reload
 
@@ -1195,18 +1399,18 @@ upgrade:
   trigger_file: ${UPGRADE_TRIGGER}
 YAML
   fi
-  # root 持有配置，xboard-core 仅组可读（0640），防止被攻破进程自改配置
-  chown root:xboard-core "$CFG_PATH"
+  # root 持有配置，velum 仅组可读（0640），防止被攻破进程自改配置
+  chown root:velum "$CFG_PATH"
   chmod 0640 "$CFG_PATH"
 }
 
 install_systemd() {
-  if ! id -u xboard-core >/dev/null 2>&1; then
-    useradd --system --no-create-home --shell /usr/sbin/nologin xboard-core
+  if ! id -u velum >/dev/null 2>&1; then
+    useradd --system --no-create-home --shell /usr/sbin/nologin velum
   fi
-  install -d -m 0750 -o root -g xboard-core "$CFG_DIR"
-  install -d -m 0750 -o xboard-core -g xboard-core "$LOG_DIR"
-  install -d -m 0750 -o xboard-core -g xboard-core "$STATE_DIR" "$CERT_DIR" "$SINGBOX_DIR"
+  install -d -m 0750 -o root -g velum "$CFG_DIR"
+  install -d -m 0750 -o velum -g velum "$LOG_DIR"
+  install -d -m 0750 -o velum -g velum "$STATE_DIR" "$CERT_DIR" "$SINGBOX_DIR"
 
   stage_binary
   if [[ -x "$BIN_DST" ]]; then
@@ -1231,13 +1435,13 @@ install_systemd() {
     if command -v curl >/dev/null && curl -fsS --max-time 3 "http://${API_LISTEN}/healthz" >/dev/null 2>&1; then
       ok "健康检查 http://${API_LISTEN}/healthz 正常"
     fi
-    journalctl -u "$SVC_NAME" -n 8 --no-pager 2>/dev/null | grep -E 'xboard-core:|Xray|WARN|ERROR' || true
+    journalctl -u "$SVC_NAME" -n 8 --no-pager 2>/dev/null | grep -E 'velum:|Xray|WARN|ERROR' || true
     cat <<EOF
 
 常用运维命令（实例：${SVC_NAME}）：
   全机总览体检：sudo bash <(curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh) --status
-  直接体检：    sudo xboard-core -doctor -all
-  生成 PQC 密钥：sudo xboard-core -keygen-pqc
+  直接体检：    sudo velum -doctor -all
+  生成 PQC 密钥：sudo velum -keygen-pqc
   实时日志：    sudo journalctl -u ${SVC_NAME} -f
   修改配置：    sudo nano ${CFG_PATH}
   不断流热切：  sudo systemctl reload ${SVC_NAME}
@@ -1282,8 +1486,8 @@ services:
     environment:
       GODEBUG: multipathtcp=0
     volumes:
-      - ./logs:/var/log/xboard-core
-      - ./certs:/var/lib/xboard-core/certs
+      - ./logs:/var/log/velum
+      - ./certs:/var/lib/velum/certs
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://${API_LISTEN}/healthz"]
       interval: 30s
@@ -1294,26 +1498,26 @@ YAML
 
   local env_file="${DOCKER_DIR}/.env"
   {
-    printf "XBOARD_API_HOST=%s\n" "$(dotenv_double_quote "$API_HOST")"
-    printf "XBOARD_API_KEY=%s\n" "$(dotenv_double_quote "$API_KEY")"
+    printf "VELUM_API_HOST=%s\n" "$(dotenv_double_quote "$API_HOST")"
+    printf "VELUM_API_KEY=%s\n" "$(dotenv_double_quote "$API_KEY")"
     if [[ "$NODE_ID" == *","* ]]; then
-      printf "XBOARD_MACHINE_ENABLED=true\n"
-      printf "XBOARD_MACHINE_ID=%s\n" "${MACHINE_ID:-1}"
-      printf "XBOARD_NODE_IDS=%s\n" "$(printf '%s' "$NODE_ID" | tr -d ' ')"
+      printf "VELUM_MACHINE_ENABLED=true\n"
+      printf "VELUM_MACHINE_ID=%s\n" "${MACHINE_ID:-1}"
+      printf "VELUM_NODE_IDS=%s\n" "$(printf '%s' "$NODE_ID" | tr -d ' ')"
     else
-      printf "XBOARD_NODE_ID=%s\n" "$NODE_ID"
+      printf "VELUM_NODE_ID=%s\n" "$NODE_ID"
       if [[ -n "$NODE_TYPE" ]]; then
-        printf "XBOARD_NODE_TYPE=%s\n" "$NODE_TYPE"
+        printf "VELUM_NODE_TYPE=%s\n" "$NODE_TYPE"
       fi
     fi
-    printf "XBOARD_API_LISTEN=%s\n" "$API_LISTEN"
-    printf "XBOARD_KERNEL_SINGBOX=%s\n" "$SINGBOX_ENABLED"
-    printf "XBOARD_REALITY_ALLOW_LEGACY_X25519=%s\n" "$LEGACY_X25519"
-    printf "XBOARD_AUDIT_ENABLED=%s\n" "$AUDIT_ENABLED"
-    printf "XBOARD_AUDIT_REPORT_TO_PANEL=true\n"
-    printf "XBOARD_AUDIT_LOCAL_FILE=/var/log/xboard-core/audit.jsonl\n"
-    printf "XBOARD_CERT_DIR=/var/lib/xboard-core/certs\n"
-    printf "XBOARD_LOG_LEVEL=%s\n" "$LOG_LEVEL"
+    printf "VELUM_API_LISTEN=%s\n" "$API_LISTEN"
+    printf "VELUM_KERNEL_SINGBOX=%s\n" "$SINGBOX_ENABLED"
+    printf "VELUM_REALITY_ALLOW_LEGACY_X25519=%s\n" "$LEGACY_X25519"
+    printf "VELUM_AUDIT_ENABLED=%s\n" "$AUDIT_ENABLED"
+    printf "VELUM_AUDIT_REPORT_TO_PANEL=true\n"
+    printf "VELUM_AUDIT_LOCAL_FILE=/var/log/velum/audit.jsonl\n"
+    printf "VELUM_CERT_DIR=/var/lib/velum/certs\n"
+    printf "VELUM_LOG_LEVEL=%s\n" "$LOG_LEVEL"
   } > "$env_file"
   chmod 0600 "$env_file"
 
@@ -1327,13 +1531,14 @@ YAML
   查看日志：  cd ${DOCKER_DIR} && docker compose logs -f --tail=50
   更新镜像：  cd ${DOCKER_DIR} && docker compose pull && docker compose up -d
   修改配置：  nano ${DOCKER_DIR}/.env && cd ${DOCKER_DIR} && docker compose up -d
-  查看指标：  curl -s http://${API_LISTEN}/metrics | grep xboard_core_
+  查看指标：  curl -s http://${API_LISTEN}/metrics | grep velum_
   同机加节点：再次运行本安装脚本（选择“新增独立节点实例”）即可部署第二个不同端口节点
 EOF
 }
 
 case "$ACTION" in
   status) do_status; exit 0 ;;
+  migrate) do_migrate_from_xboard_core; exit 0 ;;
   rollback) do_rollback; exit 0 ;;
   uninstall) do_uninstall; exit 0 ;;
   upgrade) do_upgrade; exit 0 ;;
@@ -1342,7 +1547,18 @@ case "$ACTION" in
   install-singbox) install_singbox_binary; exit 0 ;;
 esac
 
-info "xboard-core 引导式安装向导（Xray-core v26.11.9 · 适配官方原版 Xboard）"
+info "Velum 引导式安装向导（Xray-core v26.11.9 · 适配官方原版 Xboard）"
+
+if [[ "$INSTANCE_EXPLICIT" -eq 0 && "$NON_INTERACTIVE" -eq 0 ]] && has_tty && [[ ! -f "${CFG_DIR}/config.yaml" && ! -f "/etc/systemd/system/velum.service" && ! -f "/opt/velum/docker-compose.yml" ]] && has_legacy_xboard_core; then
+  printf '\n%s检测到本机已安装旧版 xboard-core！%s\n' "$C_YELLOW" "$C_RESET" >/dev/tty
+  printf '  1) 一键平滑迁移现有 xboard-core 至 Velum（推荐：自动平移配置/证书，失败自动回滚）\n' >/dev/tty
+  printf '  2) 忽略旧版，继续全新安装 Velum\n' >/dev/tty
+  mig_choice="$(prompt "请选择 (1/2)" "1")"
+  if [[ "$mig_choice" == "1" ]]; then
+    do_migrate_from_xboard_core
+    exit 0
+  fi
+fi
 
 if [[ -z "$MODE" ]]; then
   if [[ "$NON_INTERACTIVE" -eq 1 ]] || ! has_tty; then
@@ -1364,21 +1580,21 @@ DEFAULT_HOST=""
 DEFAULT_KEY=""
 if [[ "$INSTANCE_EXPLICIT" -eq 0 ]]; then
   has_existing=0
-  if [[ "$MODE" == "systemd" && ( -f "${CFG_DIR}/config.yaml" || -f "/etc/systemd/system/xboard-core.service" ) ]]; then
+  if [[ "$MODE" == "systemd" && ( -f "${CFG_DIR}/config.yaml" || -f "/etc/systemd/system/velum.service" ) ]]; then
     has_existing=1
-  elif [[ "$MODE" == "docker" && -f "/opt/xboard-core/docker-compose.yml" ]]; then
+  elif [[ "$MODE" == "docker" && -f "/opt/velum/docker-compose.yml" ]]; then
     has_existing=1
   fi
   if [[ "$has_existing" -eq 1 && "$NON_INTERACTIVE" -eq 0 ]] && has_tty; then
     extract_default_panel_creds
-    printf '\n%s检测到本机已安装 xboard-core：%s\n' "$C_YELLOW" "$C_RESET" >/dev/tty
+    printf '\n%s检测到本机已安装 velum：%s\n' "$C_YELLOW" "$C_RESET" >/dev/tty
     if [[ "$MODE" == "systemd" ]]; then
       list_systemd_services | sed 's/^/    - /' >/dev/tty || true
     else
       list_docker_dirs | sed 's/^/    - /' >/dev/tty || true
     fi
     printf '  1) 新增一个独立节点实例（同机不同端口并跑，保留现有实例不动）\n' >/dev/tty
-    printf '  2) 覆盖重装默认实例 xboard-core\n' >/dev/tty
+    printf '  2) 覆盖重装默认实例 velum\n' >/dev/tty
     inst_choice="$(prompt "请选择 (1/2)" "1")"
     if [[ "$inst_choice" == "1" ]]; then
       WANT_NEW_INSTANCE=1
@@ -1420,10 +1636,10 @@ if [[ "$WANT_NEW_INSTANCE" -eq 1 && -z "$INSTANCE_NAME" ]]; then
   first_id="${NODE_ID%%,*}"
   first_id="$(printf '%s' "$first_id" | tr -d ' ')"
   suggested="node-${first_id}"
-  if [[ -f "/etc/systemd/system/xboard-core-${suggested}.service" || -f "/opt/xboard-core-${suggested}/docker-compose.yml" ]]; then
+  if [[ -f "/etc/systemd/system/velum-${suggested}.service" || -f "/opt/velum-${suggested}/docker-compose.yml" ]]; then
     suggested="node-${first_id}-2"
   fi
-  INSTANCE_NAME="$(prompt "   新实例名称（将创建服务 xboard-core-<名称> 与独立配置）" "$suggested")"
+  INSTANCE_NAME="$(prompt "   新实例名称（将创建服务 velum-<名称> 与独立配置）" "$suggested")"
 fi
 resolve_instance_paths "${INSTANCE_NAME:-default}"
 pick_free_api_listen

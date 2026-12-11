@@ -35,10 +35,10 @@ EXE=""
 case "$(uname -s)" in
   MINGW*|MSYS*|CYGWIN*) EXE=".exe" ;;
 esac
-"$GO" build -trimpath -ldflags "-s -w" -o "bin/xboard-core$EXE" ./cmd/xboard-core
+"$GO" build -trimpath -ldflags "-s -w" -o "bin/velum$EXE" ./cmd/velum
 
 say "smoke"
-"$GO" run ./cmd/xboard-core -smoke
+"$GO" run ./cmd/velum -smoke
 
 say "vendored xray"
 (cd "$ROOT/third_party/xray" && "$GO" test -race ./app/usergate/... ./app/dispatcher/...)

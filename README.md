@@ -1,11 +1,12 @@
-# xboard-core
+# Velum
 
-面向 [cedar2025/Xboard](https://github.com/cedar2025/Xboard) 面板的下一代节点后端。
-取 `wyx2685/v2node` 的**现代协议覆盖 + 内核集成方式**，取 `cedar2025/Xboard-Node` 的**运维层（推送/机器模式/证书/双内核）**，内核基线锁 **Xray-core v26.11.9**。
+> *Velum*（拉丁语：风帆 / 帷幕）——轻量、隐蔽、可观测的现代代理节点后端（适配官方原版 [cedar2025/Xboard](https://github.com/cedar2025/Xboard) 零改源码部署，前身为 `xboard-core`）。
+
+融合现代协议与内核直连架构（内核基线锁 **Xray-core v26.11.9**）与生产级运维层（WS 实时推送 / 机器模式 / ACME 自动证书 / 按需 `sing-box` 子进程隔离 / 后量子纵深防御 / 零侵入访问审计）。
 
 > 文档：
 > [CHANGELOG.md](CHANGELOG.md)（版本变更记录）·
-> [docs/EVALUATION-VS-XBOARD-NODE.md](docs/EVALUATION-VS-XBOARD-NODE.md)（v0.3.0 稳定性/安全评估与原 Xboard-Node 量化对比）·
+> [docs/EVALUATION-VS-XBOARD-NODE.md](docs/EVALUATION-VS-XBOARD-NODE.md)（稳定性/安全评估与原 Xboard-Node 量化对比）·
 > [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md)（生产部署 / 三步灰度 / 持续升级手册）·
 > [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)（Xboard 原生审计与 PQC/REALITY 插件）·
 > [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（架构与决策记录）·
@@ -14,44 +15,46 @@
 > [SECURITY.md](SECURITY.md)（威胁模型 / 安全默认值 / 攻击面与防护 / 部署清单）
 
 
-## 快速部署（一键引导安装 / Docker Compose）
+## 快速部署（一键引导安装 / 平滑迁移 / Docker Compose）
 
 ### 方式 1：一键引导式安装脚本（推荐，支持 `systemd` 原生或 `Docker Compose`）
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash
 ```
 
 按提示依次输入面板地址、通讯密钥与节点 ID 后，脚本会**先向面板实时拉取该节点的协议/安全模式/端口/可用用户数供你核对确认**（若因历史迁移 `code` 撞号拉错协议，可当场选择面板实际协议走官方 V1 UniProxy 接口精确匹配，无需改库），也支持**再次运行脚本在同一台机器上按不同端口并行部署多个独立节点实例**；同时内置运维命令：
 
 ```bash
+# 旧版 xboard-core 现网一键平滑迁移至 Velum（自动平移配置/证书/多实例，10 秒 /healthz 失败自动回滚）
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --migrate
 # 多实例统一状态总览 + 全链路体检（协议/端口/REALITY PQC/时钟偏移/BBR/健康检查）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --status
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --status
 # 开启面板 AccessAudit 看板一键无感升级守卫（特权分离 + SHA256 + -smoke 预检 + 失败自动回滚）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --enable-auto-upgrade
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --enable-auto-upgrade
 # 手动升级程序/镜像并重启全部实例（保留配置，自动备份 .bak，失败自动回滚）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --upgrade
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --upgrade
 # 10 秒回滚到上一个版本（自动恢复全部实例）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --rollback
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | sudo bash -s -- --rollback
 # 同机部署第二个独立节点实例（不同端口，自动分配独立 systemd 服务与监控端口）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | \
   sudo bash -s -- --name node-9 --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 9 --node-type trojan
 # 无人值守批量部署（可选 --node-type 精确限定协议）
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/scripts/install.sh | \
   sudo bash -s -- --yes --mode systemd --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 8 --node-type vless --audit true --legacy-x25519 false
 # 本机全链路体检 / 协议探测 / 后量子密钥套装一键生成
-sudo xboard-core -doctor -all
-sudo xboard-core -probe -c /etc/xboard-core/config.yaml
-sudo xboard-core -keygen-pqc -node-match "JP-Reality"
+sudo velum -doctor -all
+sudo velum -probe -c /etc/velum/config.yaml
+sudo velum -keygen-pqc -node-match "JP-Reality"
 ```
 
 ### 方式 2：Docker Compose（零配置文件 `.env` 驱动）
 
 ```bash
-mkdir -p /opt/xboard-core && cd /opt/xboard-core
-curl -fsSLO https://raw.githubusercontent.com/uvian/xboard-core/main/docker-compose.yml
-curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/.env.example -o .env
-nano .env   # 填入 XBOARD_API_HOST / XBOARD_API_KEY / XBOARD_NODE_ID
+mkdir -p /opt/velum && cd /opt/velum
+curl -fsSLO https://raw.githubusercontent.com/uvian/velum/main/docker-compose.yml
+curl -fsSL https://raw.githubusercontent.com/uvian/velum/main/.env.example -o .env
+nano .env   # 填入 VELUM_API_HOST / VELUM_API_KEY / VELUM_NODE_ID（自动兼容旧 XBOARD_* 变量）
 docker compose up -d
 ```
 
@@ -60,8 +63,8 @@ docker compose up -d
 ## 目录
 
 ```
-cmd/xboard-core/          # 入口（node/machine 模式 / -probe / -doctor / -keygen-pqc / 无感升级触发器 / SIGHUP 热重载）
-internal/config/          # YAML + 环境变量零配置加载与校验（含 node_type / Gate / Audit / Cert / ECH / Upgrade）
+cmd/velum/                # 入口（node/machine 模式 / -probe / -doctor / -keygen-pqc / 无感升级触发器 / SIGHUP 热重载）
+internal/config/          # YAML + 环境变量零配置加载与校验（VELUM_*，向后兼容 XBOARD_*）
 internal/panel/           # 官方原版 Xboard V2 + V1 UniProxy(node_type) 契约（ETag + msgpack + gzip 审计 + 元信息心跳 + 全脱敏）
 internal/kernel/          # 内核抽象（专注 Xray REALITY/PQC，sing-box 子进程按需隔离）
 internal/kernel/xray/     # 配置构建（安全默认 + VLESS PQ + 服务端 ECH + dest PQC/证书体量探活 + 删用户即时断流）
@@ -70,25 +73,25 @@ internal/certmgr/         # 节点侧 ACME 自动证书签发（HTTP-01 / DNS-01
 internal/audit/           # 非阻塞分用户访问审计采集、窗口去重聚合与批量上报
 internal/sysinfo/         # 面板 status 必填项（cpu/mem/swap/disk，零依赖）
 internal/traffic/         # 每用户流量计数与上报
-internal/metrics/         # Prometheus 指标（含 PQC/证书/踢断/限流）+ 健康检查 + /audit/recent
+internal/metrics/         # Prometheus 指标（velum_*，含 PQC/证书/踢断/限流）+ 健康检查 + /audit/recent
 third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（含活跃连接即时踢断，源码不入库）
 third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
-panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.3.0（集群视图 + 用户环形/柱状画像 + Webhook + 插件/节点一键升级中心）
-deploy/                   # 生产加固 systemd、Grafana 监控面板与 Prometheus Alertmanager 告警规则（prometheus-alerts.yml）
+panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.4.0（集群视图 + 用户环形/柱状画像 + Webhook + 插件/节点一键升级中心）
+deploy/                   # 生产加固 systemd（velum.service）、Grafana 监控面板与 Prometheus Alertmanager 告警规则
 Dockerfile                # 多阶段与预编译双目标镜像定义（linux/amd64, linux/arm64）
 docker-compose.yml        # 开箱即用 host 网络模式 Compose 模板（配合 .env.example）
-scripts/                  # vendor / patches / verify / bump-xray + audit-xray-upgrade / install(多实例+体检+无感升级) / linux-e2e
+scripts/                  # vendor / patches / verify / bump-xray + audit-xray-upgrade / install(多实例+迁移+体检+无感升级) / linux-e2e
 docs/                     # 架构决策记录、契约文档、量化评估报告与生产灰度清单
 ```
 
 ## 构建
 
-依赖：Go 1.27+（`go.mod` 要求），git、GNU patch。
+依赖：Go 1.27.5+（`go.mod` 要求），git、GNU patch。
 
 ```bash
 make vendor          # clone Xray-core v26.11.9 到 third_party/xray
 make patches         # 打 patches/*.patch（幂等）
-make build           # -> bin/xboard-core
+make build           # -> bin/velum
 bash scripts/verify.sh   # gofmt + vet + test + build + smoke + vendored 单测 + 补丁幂等
 ```
 
@@ -98,8 +101,8 @@ bash scripts/verify.sh   # gofmt + vet + test + build + smoke + vendored 单测 
 > Windows 注意：若 `%TEMP%` 不可写，go 会报 `creating work dir: ... Access is denied`，
 > 构建前 `export TMP=D:/tmp TEMP=D:/tmp` 即可（`scripts/verify.sh` 支持 `GO_TMP` 变量）。
 
-当前状态见 [`docs/STATUS.md`](docs/STATUS.md)：`go build ./...`、`go test ./...`、`-smoke`、
-vendored `app/usergate` 与 `app/dispatcher` 单测均已通过。
+当前状态见 [`docs/STATUS.md`](docs/STATUS.md)：`go build ./...`、`go test ./...`、`-smoke`、`govulncheck -mode=binary`、
+vendored `app/usergate` 与 `app/dispatcher` 单测以及 **32/32 E2E** 均已通过。
 
 ## 安全默认（不可被面板覆盖的硬约束）
 

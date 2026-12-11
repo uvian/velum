@@ -168,10 +168,10 @@ func TestClientMetaHeadersAndDesiredVersion(t *testing.T) {
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		calls++
-		gotVer = r.Header.Get("X-Xboard-Core-Version")
-		gotKern = r.Header.Get("X-Xboard-Core-Kernel")
-		gotProto = r.Header.Get("X-Xboard-Core-Protocol")
-		gotCap = r.Header.Get("X-Xboard-Core-Upgrade-Cap")
+		gotVer = r.Header.Get("X-Velum-Version")
+		gotKern = r.Header.Get("X-Velum-Kernel")
+		gotProto = r.Header.Get("X-Velum-Protocol")
+		gotCap = r.Header.Get("X-Velum-Upgrade-Cap")
 		w.Header().Set("Date", time.Now().UTC().Format(http.TimeFormat))
 		if r.Header.Get("If-None-Match") == `"r1"` {
 			w.WriteHeader(http.StatusNotModified)

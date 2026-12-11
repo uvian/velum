@@ -121,7 +121,7 @@ func runKeygenPQC(args []string, out io.Writer) error {
 		return enc.Encode(b)
 	}
 
-	fmt.Fprintln(out, "=== xboard-core 后量子（PQC）密钥套装（对齐 Xray-core v26.x） ===")
+	fmt.Fprintln(out, "=== Velum 后量子（PQC）密钥套装（对齐 Xray-core v26.x） ===")
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "[1] REALITY X25519 基础密钥对（填入 Xboard 节点 REALITY 配置）")
 	fmt.Fprintf(out, "  private_key : %s\n", b.RealityX25519.PrivateKey)

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/panel"
 )
 
 // testPrivKey 是 32 字节 x25519 私钥的 base64url 编码（上游会调用 ecdh.NewPrivateKey 校验）。

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/xboard-ng/xboard-core/internal/gate"
-	"github.com/xboard-ng/xboard-core/internal/panel"
+	"github.com/uvian/velum/internal/gate"
+	"github.com/uvian/velum/internal/panel"
 )
 
 func certNode(proto string) *panel.NodeConfig {

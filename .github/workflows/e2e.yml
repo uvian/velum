@@ -2,7 +2,7 @@ name: e2e
 
 # 端到端联调放在 GitHub Actions 的 ubuntu runner 上跑：
 #   - 真面板（cedar2025/Xboard master + 我们的补丁）
-#   - 真节点（xboard-core）
+#   - 真节点（velum）
 #   - 真客户端 + 真流量（xray 客户端 → 节点 → 源站）
 # 这样既不需要公网服务器，也绕开了 Windows 本机回环被拦截的问题。
 on:
