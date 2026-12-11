@@ -36,8 +36,8 @@ import (
 	xraycore "github.com/xtls/xray-core/core"
 )
 
-// version 默认值，正式发版通过 -ldflags "-X main.version=v0.4.0" 注入真实版本号。
-var version = "0.5.0"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.5.1" 注入真实版本号。
+var version = "0.5.1"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -1098,6 +1098,21 @@ func smoke() error {
 				Protocol: "vless", ListenIP: "127.0.0.1", ServerPort: 8447, Network: "tcp",
 				TLS: panel.SecurityNone, Tag: "smoke-vless-pq",
 				Decryption: "mlkem768x25519plus.native.600s." + dummyKey + "." + dummyKey + dummyKey,
+			},
+		},
+		{
+			name: "shadowsocks/aes-256-gcm",
+			node: &panel.NodeConfig{
+				Protocol: "shadowsocks", ListenIP: "127.0.0.1", ServerPort: 8448,
+				Cipher: "aes-256-gcm", TLS: panel.SecurityNone, Tag: "smoke-ss-classic",
+			},
+		},
+		{
+			name: "shadowsocks/2022-blake3-aes-128-gcm",
+			node: &panel.NodeConfig{
+				Protocol: "shadowsocks", ListenIP: "127.0.0.1", ServerPort: 8449,
+				Cipher: "2022-blake3-aes-128-gcm", ServerKey: "AAAAAAAAAAAAAAAAAAAAAA==",
+				TLS: panel.SecurityNone, Tag: "smoke-ss-2022",
 			},
 		},
 	}

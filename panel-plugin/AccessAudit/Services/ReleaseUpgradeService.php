@@ -35,7 +35,7 @@ class ReleaseUpgradeService
                 }
             }
         }
-        return '1.4.0';
+        return '1.4.1';
     }
 
     public static function isValidSemverTag(string $tag): bool

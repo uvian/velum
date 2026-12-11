@@ -1,7 +1,7 @@
 # 现状清单：已实现 / 未实现 / 怎么验
 
-> **当前正式版本：`Velum v0.5.0`**（前身 `xboard-core`；节点端 `velum` + 官方 Xboard 原生插件 `AccessAudit v1.4.0`，内核基线 `XTLS/Xray-core v26.11.9`）。
-> 已通过全量单元测试（`-race`）、`govulncheck -mode=binary`（0 CVE）、**32/32 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、V1 `node_type` 防撞号闭环、多节点集群视图、用户主域名归并画像、升级信号传播、`-keygen-pqc` 与 `-doctor`），并在 Debian 12 实机完成 **10.35 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段路线见文末 **[§10](#10-v010--v050-生产化里程碑10-天实机长稳验证与演进路线)**；与原 `cedar2025/Xboard-Node` 的全面量化对比与替代评定见 [`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
+> **当前正式版本：`Velum v0.5.1`**（前身 `xboard-core`；节点端 `velum` + 官方 Xboard 原生插件 `AccessAudit v1.4.1`，内核基线 `XTLS/Xray-core v26.11.9`）。
+> 已通过全量单元测试（`-race`）、`govulncheck -mode=binary`（0 CVE）、**32/32 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、V1 `node_type` 防撞号闭环、多节点集群视图、用户主域名归并画像、升级信号传播、`-keygen-pqc` 与 `-doctor`），并在 Debian 12 实机完成 **10.35 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段路线见文末 **[§10](#10-v010--v051-生产化里程碑10-天实机长稳验证与演进路线)**；与原 `cedar2025/Xboard-Node` 的全面量化对比与替代评定见 [`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 *(以下 §1–§9 保留早期从零构建、契约核对与安全复核的完整历史证据记录。)*
 
@@ -465,7 +465,7 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 
 ---
 
-## 10. `v0.1.0` ~ `v0.4.0` 生产化里程碑、10 天实机长稳验证与演进路线（2026-11-29 ~ 2026-12-10）
+## 10. `v0.1.0` ~ `v0.5.1` 生产化里程碑、10 天实机长稳验证与演进路线（2026-11-29 ~ 2026-12-11）
 
 ### 10.1 架构定型与已交付版本
 
@@ -479,10 +479,11 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | **`v0.3.1`** | #9 | **跨协议防撞号与同机多端口多实例部署**：针对旧版迁移面板 `code` 与新节点 `id` 撞号痛点，新增 `node.node_type`（`XBOARD_NODE_TYPE`）自动切换官方 V1 UniProxy 接口按协议精确拉取与分拆上报（零改面板库/源码），同步升级 `AccessAudit v1.2.1` 按 `(node_id, node_type)` 精确归属审计日志；内置 `xboard-core -probe` 命令并在 `scripts/install.sh` 写入配置前实时拉取协议/安全模式/端口/SNI/用户数供交互核对与协议重选；支持同机按 `--name` 或交互向导部署多个不同端口独立实例（隔离 systemd 单元、YAML、审计日志、证书目录与顺延 `8091+` 监控端口，多实例联动 `--upgrade`/`--rollback`/`--uninstall`）；默认 `warning` 日志下启动/重载输出单行协议端口摘要。 |
 | **`v0.4.0`** | #10 | **多机规模化运维、用户可视化画像、无感升级闭环与安全内核强跟踪**：新增 `-doctor` + `install.sh --status` 全链路体检、`-keygen-pqc` 后量子密钥套装生成、特权分离无感升级守卫、`sing-box` 按需自动安装与 [`deploy/prometheus-alerts.yml`](../deploy/prometheus-alerts.yml)；`AccessAudit v1.3.0` 新增多节点集群 Bento 视图、用户访问环形/柱状可视化画像（主域名归并）、跨节点异常聚合、多平台 Webhook 与插件/节点一键升级中心；升级至 Go `1.27.5` + 最新安全依赖清零 27 条 CVE，新增每日 72h 稳定期内核强跟踪门禁与 32/32 E2E。 |
 | **`v0.5.0`** | #11 | **项目整体更名为 `Velum`（`uvian/velum`）与现网零中断一键迁移**：节点端全面脱敏切换为 `velum`（Go 模块 `github.com/uvian/velum`、二进制 `/usr/local/bin/velum`、systemd `velum*.service` / `velum-updater.path`、`/etc/velum`、`/var/{log,lib}/velum`、`VELUM_*` 环境变量并向后兼容 `XBOARD_*`、`velum_*` Prometheus 指标与 `X-Velum-*` 心跳头、Docker 镜像 `ghcr.io/uvian/velum`）；`scripts/install.sh` 内置 `--migrate` 与 `--upgrade` 自动检测平滑迁移（平移配置/证书 + `-smoke` + 10s `/healthz` 失败自动回滚）；`AccessAudit v1.4.0` 保持插件代号/表结构/路由零破坏兼容，双兼容 `X-Velum-*` 与旧头并指向 `uvian/velum`。 |
+| **`v0.5.1`** | #12 | **`AccessAudit v1.4.1` 看板环形图/暗黑模式布局修复 & Shadowsocks 全模式兼容修复**：消除 SVG `transform` 与 CSS `transform-origin/scale` 叠加导致的环形图飞出画布遮挡下方模块问题（真浏览器实测 `0.00px` 偏移），修复暗黑模式集群 Bento 卡片字色对比度、等高双栏与独立柱状子卡片排版；全面修复经典 AEAD Shadowsocks（不再要求 `server_key`、per-client `method` + 热更 `CipherType`）与 SS-2022（对齐 Xboard `Helper::uuidToBase64` 16/32B 密钥派生、0 用户强制 `MultiUserServerConfig`）并默认开启 `tcp,udp`。 |
 
 ### 10.2 自动化质量门禁现状
 
-- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 5 协议/PQ `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过（覆盖 48 协程高并发、8 路并发限速精度、删用户即时踢断、TLS 1.3 PQC 探活、VLESS PQ / ECH 构建、V1 `node_type`、`-probe`、`-doctor`、`-keygen-pqc`、`VELUM_*`/`XBOARD_*` 双兼容与无感升级触发器安全校验）。
+- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 7 协议/PQ/SS `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过（覆盖 48 协程高并发、8 路并发限速精度、删用户即时踢断、TLS 1.3 PQC 探活、VLESS PQ / ECH 构建、经典 Shadowsocks & SS-2022 构建与 0 用户启动热更、V1 `node_type`、`-probe`、`-doctor`、`-keygen-pqc`、`VELUM_*`/`XBOARD_*` 双兼容与无感升级触发器安全校验）。
 - **漏洞扫描**：Go 基线 `1.27.5` + 最新安全依赖（`pion/dtls v3.1.16` / `x/net v0.65.0` / `x/crypto v0.61.0`），CI、Release 与内核跟进流水线均对最终编译二进制强制运行 `govulncheck -mode=binary ./bin/velum`（**0 条已知漏洞**）。
 - **PHP / 前端 / 脚本 / 监控校验**：CI 自动执行全目录 `php -l`、`config.json` / `grafana-dashboard.json` / `prometheus-alerts.yml` 校验、`bash -n` 脚本语法校验以及 `dashboard.blade.php` JS 语法与零内联事件处理（防 XSS）检查；全部工作流使用 Node 24 原生 Action。
 - **Linux 端到端真面板联调（`e2e.yml`）**：**32/32 断言通过**，覆盖原版零改 `cedar2025/Xboard` + `velum` + `xray` + `mihomo v1.19.34` 双向 REALITY 回归、SIGHUP 热切换、ClashMeta 插件注入、分用户访问审计入库标红、主动拦截闭环（`11d`）、后台一键入口同标签页注入（`11e`）、一键封禁 API + `velum_*` 指标（`11f`）、**V1 `node_type` 跨协议防撞号闭环（`11g`）** 以及 **集群视图 / 用户主域名归并画像 / 升级信号传播 / `-keygen-pqc` / `-doctor`（`11h`）**。
@@ -499,13 +500,14 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | REALITY `dest` 探活 | `reality_dest_ok=1`，RTT `49–121 ms` | 伪装目标 TLS 1.3 + `h2` 健康 |
 | 审计与日志 | `audit_dropped_total=0`，`journald` 无访问日志刷屏 | 面板 MariaDB + 节点本地 JSONL 双层持久化正常 |
 
-### 10.4 `v0.2.2` ~ `v0.5.0` 已闭环事项
+### 10.4 `v0.2.2` ~ `v0.5.1` 已闭环事项
 
 - `v0.2.2`：P0 `go-resty` 重试日志脱敏、P1 `AccessAudit v1.1.2` Firefox 凭据回退、P1 `gate.max_conns_per_user` + 高并发压测、P2 零云 SDK 依赖的 `internal/certmgr` ACME HTTP-01/DNS-01 自动证书管理。
 - `v0.3.0`：PQC 纵深防御（REALITY `dest` PQC+证书体量探活、VLESS PQ 语法修复、服务端 ECH、`AccessAudit v1.2.0` UA 感知 PQC 订阅注入）、删用户即时踢断存量连接（`usergate.KickUser/KickNode`）、`gate.max_conns_per_node`、`api.token` Bearer 鉴权、看板异常预警 + 一键封禁闭环 + UI 全面优化、Grafana 面板扩展、GitHub Actions 全量升级 Node 24 及原 `Xboard-Node` 量化评估报告。
 - `v0.3.1`：`node.node_type` V1 UniProxy 跨协议防撞号、`velum -probe` 安装前实时面板协议确认、同机多端口多实例隔离部署与 `AccessAudit v1.2.1` 节点归属修正。
 - `v0.4.0`：多实例统一状态体检（`--status` / `-doctor`）、`-keygen-pqc` 后量子密钥套装生成、特权分离无感升级（`velum-updater.path` + 看板一键插件/节点升级中心）、`sing-box` 按需自动安装、`prometheus-alerts.yml`、多节点集群视图 + 用户环形/柱状可视化画像（主域名归并）+ 多平台 Webhook 告警 + 跨节点异常聚合、Go 1.27.5 零 CVE 清零、每日安全门禁内核跟踪流水线与 32/32 E2E 回归守卫。
 - `v0.5.0`：项目整体更名为 **Velum**（`uvian/velum`、`github.com/uvian/velum`、`ghcr.io/uvian/velum`、`velum_*` 指标、`VELUM_*` 环境变量兼容 `XBOARD_*`），提供 `install.sh --migrate` 现网零中断一键平滑迁移与 `AccessAudit v1.4.0` 无破坏兼容升级。
+- `v0.5.1`：`AccessAudit v1.4.1` 看板环形图 SVG/CSS 坐标错位修复、暗黑模式集群 Bento 卡片字色对比度修复与柱状卡片排版优化（真浏览器复验 `0.00px` 偏移）；全面修复经典 AEAD Shadowsocks 与 Shadowsocks-2022（无 `server_key` 兼容、Xboard `uuidToBase64` 派生、0 用户 `MultiUserServerConfig`、热更 `CipherType` 与 `tcp,udp` 默认监听）。
 
 ### 10.5 后续持续演进方向（`v0.6.0+`）
 

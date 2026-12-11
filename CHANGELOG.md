@@ -12,6 +12,19 @@
 
 ---
 
+## [v0.5.1] - 2026-12-11
+
+### Fixed — `AccessAudit v1.4.1` 看板环形图/暗黑模式布局修复 & Shadowsocks 全模式兼容修复
+- **修复 `AccessAudit` 看板环形图错位、暗黑模式卡片文字对比度与柱状排版（`AccessAudit v1.4.1`）**：
+  - **环形图偏移根因修复**：`dashboard.blade.php` 此前在带有 SVG `transform="rotate(-90 110 110)"` 属性的 `<circle class="donut-arc">` 上同时叠加了 CSS `transform-origin: 110px 110px` 与悬停 `transform: scale(1.035)`，导致现代浏览器二次平移原点、整个圆环飞出画布并遮挡下方「违规命中排行」模块。现将全部扇区统一收拢至 `<g transform="rotate(-90 110 110)">` 组内，悬停动效改为平滑 `stroke-width: 24 -> 30`，同时按圆周精确归一化最小扇区弧长防止溢出 360°，经真实无头浏览器逐像素验证圆环中心偏移为 `0.00px`。
+  - **视觉对齐与暗黑模式对比度修复**：为集群 Bento `<button class="node-bento">` 显式声明 `color: hsl(var(--foreground))` 并为亮/暗主题根补齐 `color-scheme`，修复暗黑模式下节点卡片标题继承黑色原生按钮字色的问题；统一「环形图 + 水平柱状排行」双栏等高（`align-items: stretch; min-height: 296px`），将柱状排行每条记录包裹在独立圆角子卡片中避免滚动时进度条与标题视觉脱离，新增圆环/图例/柱状双向联动高亮与带上选中 `UID` 的下钻筛选；为 `.grid-2` 补充 `align-items: start` 消除空拉伸，并在升级中心清晰区分「插件当前 `v1.4.1`」与「最新 Velum Release」。
+- **全面修复 Shadowsocks（经典 AEAD 与 Shadowsocks-2022）协议接入与热更新**：
+  - **修复经典 AEAD Shadowsocks 报错 `shadowsocks: cipher/server_key required`**：官方 `cedar2025/Xboard` 仅对 `2022-blake3-*` 生成 `server_key`，对经典 AEAD（`aes-128-gcm` / `aes-256-gcm` / `chacha20-ietf-poly1305` / `xchacha20-ietf-poly1305`）下发的 `server_key` 恒为 `null`。现按协议族分流：经典 AEAD 不再要求 `server_key`，按 Xray-core v26 多用户规范将 `"method"` 写入每个 client，热更新 `buildMemoryUser` 补齐 `shadowsocks.Account.CipherType`。
+  - **修复 Shadowsocks-2022 多用户密钥派生与 0 用户启动陷阱**：对齐官方 Xboard `Helper::uuidToBase64($uuid, 16|32)`（同时兼容预编码 base64 密钥透传），彻底消除原样传入 36 位 UUID 触发 `ErrBadKey` 的问题；修复 0 用户启动时 Xray `infra/conf` 退化为单用户 `ServerConfig`（无法热更且存在单钥放行风险）的问题，强制构建 `MultiUserServerConfig`；对不支持多用户的 `2022-blake3-chacha20-poly1305` 给出明确提示。
+  - **默认开启 `network: "tcp,udp"`**：修复经典 Shadowsocks 未显式声明 `network` 时 Xray 默认仅监听 TCP 导致 Shadowrocket 等客户端 UDP 转发/DNS/QUIC 不通的问题；在 `velum -smoke` 与单元测试（`-race`）中新增经典 AEAD 与 SS-2022（含 0 用户启动后热增/轮换/热删）全套回归用例。
+
+---
+
 ## [v0.5.0] - 2026-12-10
 
 ### Changed — 项目整体更名为 **Velum**（拉丁语：风帆 / 帷幕）与现网零中断一键迁移
