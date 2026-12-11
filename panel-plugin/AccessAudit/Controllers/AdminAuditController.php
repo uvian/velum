@@ -7,12 +7,26 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Plugin\AccessAudit\Services\AlertDispatcher;
 use Plugin\AccessAudit\Services\AuditBlockRules;
 use Plugin\AccessAudit\Services\AuditConfig;
+use Plugin\AccessAudit\Services\ReleaseUpgradeService;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 class AdminAuditController extends Controller
 {
+    /**
+     * 常见二级公共后缀（用于用户访问画像中的「主域名归并」模式）。
+     */
+    private const MULTI_LABEL_TLDS = [
+        'co.uk', 'org.uk', 'ac.uk', 'gov.uk',
+        'com.cn', 'net.cn', 'org.cn', 'gov.cn', 'edu.cn',
+        'com.hk', 'org.hk', 'edu.hk', 'gov.hk',
+        'com.tw', 'org.tw', 'edu.tw', 'gov.tw',
+        'co.jp', 'ne.jp', 'or.jp', 'ac.jp', 'go.jp',
+        'com.sg', 'com.au', 'co.kr', 'com.br', 'co.in', 'com.my',
+    ];
+
     /**
      * 分页检索访问审计日志（支持按用户/邮箱/节点/域名/动作/时间段/仅违规筛选）。
      */
@@ -57,20 +71,25 @@ class AdminAuditController extends Controller
     }
 
     /**
-     * 仪表盘汇总统计（30s 缓存，含拦截数、生效封禁规则数、时间轴趋势与 Top 榜单）。
+     * 仪表盘汇总统计（30s 缓存，含多节点集群健康视图、跨节点异常预警、趋势图与 Top 榜单）。
      */
     public function stats(Request $request): JsonResponse
     {
         $hours = max(1, min(720, (int) $request->query('hours', 24)));
+        $nodeId = $request->filled('node_id') ? max(0, (int) $request->query('node_id')) : 0;
         $nocache = filter_var($request->query('nocache', false), FILTER_VALIDATE_BOOLEAN);
-        $cacheKey = "access_audit:stats:v2:{$hours}";
+        $cacheKey = "access_audit:stats:v3:{$hours}:n{$nodeId}";
 
-        $compute = function () use ($hours): array {
+        $compute = function () use ($hours, $nodeId): array {
             $now = time();
             $since = $now - $hours * 3600;
 
-            $summary = DB::table('v2_access_audit_logs')
-                ->where('created_at', '>=', $since)
+            $baseQ = DB::table('v2_access_audit_logs')->where('created_at', '>=', $since);
+            if ($nodeId > 0) {
+                $baseQ->where('node_id', $nodeId);
+            }
+
+            $summary = (clone $baseQ)
                 ->selectRaw(
                     'COUNT(*) as total_rows, ' .
                     'COALESCE(SUM(hit_count), 0) as total_hits, ' .
@@ -80,18 +99,21 @@ class AdminAuditController extends Controller
                 )
                 ->first();
 
-            $topFlaggedUsers = DB::table('v2_access_audit_logs as l')
+            $topFlaggedQ = DB::table('v2_access_audit_logs as l')
                 ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
                 ->where('l.created_at', '>=', $since)
-                ->where('l.is_flagged', 1)
+                ->where('l.is_flagged', 1);
+            if ($nodeId > 0) {
+                $topFlaggedQ->where('l.node_id', $nodeId);
+            }
+            $topFlaggedUsers = $topFlaggedQ
                 ->groupBy('l.user_id', 'u.email')
-                ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, SUM(l.hit_count) as flagged_hits')
+                ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, SUM(l.hit_count) as flagged_hits, COUNT(DISTINCT l.node_id) as node_count')
                 ->orderByDesc('flagged_records')
                 ->limit(10)
                 ->get();
 
-            $topHosts = DB::table('v2_access_audit_logs')
-                ->where('created_at', '>=', $since)
+            $topHosts = (clone $baseQ)
                 ->groupBy('target_host')
                 ->selectRaw("target_host, SUM(hit_count) as total_hits, COUNT(DISTINCT user_id) as user_count, MAX(is_flagged) as is_flagged, MAX(CASE WHEN action = 'block' THEN 1 ELSE 0 END) as has_blocked")
                 ->orderByDesc('total_hits')
@@ -104,8 +126,7 @@ class AdminAuditController extends Controller
                 ? "(CAST(created_at / {$bucketSec} AS INTEGER) * {$bucketSec})"
                 : "(FLOOR(created_at / {$bucketSec}) * {$bucketSec})";
 
-            $rawTimeline = DB::table('v2_access_audit_logs')
-                ->where('created_at', '>=', $since)
+            $rawTimeline = (clone $baseQ)
                 ->selectRaw(
                     "{$bucketExpr} as bucket_ts, " .
                     'COALESCE(SUM(hit_count), 0) as total_hits, ' .
@@ -144,13 +165,18 @@ class AdminAuditController extends Controller
 
             $violThresh = max(0, (int) ($cfg['anomaly_threshold_violations'] ?? 5));
             $hitsThresh = max(0, (int) ($cfg['anomaly_threshold_hits'] ?? 500));
-            $anomalyAlerts = $this->computeAnomalyAlerts($since, $now, $violThresh, $hitsThresh);
+            $anomalyAlerts = $this->computeAnomalyAlerts($since, $now, $violThresh, $hitsThresh, $nodeId);
+            $nodes = $this->computeClusterNodes($since, $now);
 
             return [
                 'hours' => $hours,
+                'node_id' => $nodeId,
                 'bucket_seconds' => $bucketSec,
                 'active_block_rules' => $activeBlockRules,
+                'plugin_version' => ReleaseUpgradeService::installedPluginVersion(),
+                'desired_node_version' => trim((string) ($cfg['desired_node_version'] ?? '')),
                 'summary' => $summary,
+                'nodes' => $nodes,
                 'timeline' => $timeline,
                 'top_flagged_users' => $topFlaggedUsers,
                 'top_hosts' => $topHosts,
@@ -166,6 +192,323 @@ class AdminAuditController extends Controller
         }
 
         return response()->json(['data' => $data]);
+    }
+
+    /**
+     * 活跃访问用户下拉检索列表（用于「用户访问可视化画像」选择器）。
+     */
+    public function users(Request $request): JsonResponse
+    {
+        $hours = max(1, min(720, (int) $request->query('hours', 24)));
+        $nodeId = $request->filled('node_id') ? max(0, (int) $request->query('node_id')) : 0;
+        $kw = trim((string) $request->query('q', ''));
+        $limit = max(1, min(150, (int) $request->query('limit', 80)));
+        $since = time() - $hours * 3600;
+
+        $q = DB::table('v2_access_audit_logs as l')
+            ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
+            ->where('l.created_at', '>=', $since);
+        if ($nodeId > 0) {
+            $q->where('l.node_id', $nodeId);
+        }
+        if ($kw !== '') {
+            if (ctype_digit($kw)) {
+                $q->where(static function ($sub) use ($kw): void {
+                    $sub->where('l.user_id', (int) $kw)
+                        ->orWhere('u.email', 'like', '%' . self::escapeLike($kw) . '%');
+                });
+            } else {
+                $q->where('u.email', 'like', '%' . self::escapeLike($kw) . '%');
+            }
+        }
+
+        $rows = $q
+            ->groupBy('l.user_id', 'u.email')
+            ->selectRaw(
+                'l.user_id, u.email as user_email, ' .
+                'COALESCE(SUM(l.hit_count), 0) as total_hits, ' .
+                'COUNT(DISTINCT l.target_host) as distinct_hosts, ' .
+                'COUNT(DISTINCT l.node_id) as node_count, ' .
+                'COALESCE(SUM(CASE WHEN l.is_flagged = 1 THEN 1 ELSE 0 END), 0) as flagged_rows, ' .
+                "COALESCE(SUM(CASE WHEN l.action = 'block' THEN 1 ELSE 0 END), 0) as blocked_rows, " .
+                'MAX(l.last_seen_at) as last_seen_at'
+            )
+            ->orderByDesc('total_hits')
+            ->limit($limit)
+            ->get();
+
+        return response()->json(['data' => $rows, 'hours' => $hours]);
+    }
+
+    /**
+     * 单用户访问地址聚合可视化画像（支持完整域名 host 或主域名归并 root_domain，供环形图与柱状图渲染）。
+     */
+    public function userProfile(Request $request): JsonResponse
+    {
+        $uid = (int) $request->query('user_id', 0);
+        if ($uid <= 0 && $request->filled('email')) {
+            $kw = self::escapeLike(trim((string) $request->query('email')));
+            $uid = (int) (DB::table('v2_user')->where('email', 'like', '%' . $kw . '%')->value('id') ?? 0);
+        }
+        if ($uid <= 0) {
+            return response()->json(['message' => '请指定有效的 user_id 或 email'], 422);
+        }
+
+        $hours = max(1, min(720, (int) $request->query('hours', 24)));
+        $nodeId = $request->filled('node_id') ? max(0, (int) $request->query('node_id')) : 0;
+        $groupBy = strtolower(trim((string) $request->query('group_by', 'host')));
+        if (!in_array($groupBy, ['host', 'root_domain'], true)) {
+            $groupBy = 'host';
+        }
+
+        $now = time();
+        $since = $now - $hours * 3600;
+        $userEmail = DB::table('v2_user')->where('id', $uid)->value('email');
+
+        $base = DB::table('v2_access_audit_logs')
+            ->where('user_id', $uid)
+            ->where('created_at', '>=', $since);
+        if ($nodeId > 0) {
+            $base->where('node_id', $nodeId);
+        }
+
+        $summary = (clone $base)
+            ->selectRaw(
+                'COUNT(*) as total_rows, ' .
+                'COALESCE(SUM(hit_count), 0) as total_hits, ' .
+                'COUNT(DISTINCT target_host) as distinct_hosts, ' .
+                'COUNT(DISTINCT node_id) as active_nodes, ' .
+                'COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) as flagged_rows, ' .
+                'COALESCE(SUM(CASE WHEN is_flagged = 1 THEN hit_count ELSE 0 END), 0) as flagged_hits, ' .
+                "COALESCE(SUM(CASE WHEN action = 'block' THEN 1 ELSE 0 END), 0) as blocked_rows, " .
+                "COALESCE(SUM(CASE WHEN action = 'block' THEN hit_count ELSE 0 END), 0) as blocked_hits, " .
+                'MIN(first_seen_at) as first_seen_at, ' .
+                'MAX(last_seen_at) as last_seen_at'
+            )
+            ->first();
+
+        $totalHits = (int) ($summary->total_hits ?? 0);
+
+        // 先按 target_host 聚合（最多取前 500 个活跃主机），再按需在 PHP 侧归并为主域名
+        $rawHosts = (clone $base)
+            ->groupBy('target_host')
+            ->selectRaw(
+                'target_host, ' .
+                'COUNT(*) as rows_cnt, ' .
+                'COALESCE(SUM(hit_count), 0) as hits, ' .
+                'MAX(is_flagged) as is_flagged, ' .
+                "COALESCE(SUM(CASE WHEN action = 'block' THEN hit_count ELSE 0 END), 0) as blocked_hits, " .
+                'MAX(last_seen_at) as last_seen_at'
+            )
+            ->orderByDesc('hits')
+            ->limit(500)
+            ->get();
+
+        $buckets = [];
+        foreach ($rawHosts as $r) {
+            $host = strtolower(trim((string) $r->target_host));
+            if ($host === '') {
+                continue;
+            }
+            $key = $groupBy === 'root_domain' ? self::extractRootDomain($host) : $host;
+            if (!isset($buckets[$key])) {
+                $buckets[$key] = [
+                    'host' => $key,
+                    'hits' => 0,
+                    'rows' => 0,
+                    'sub_hosts' => 0,
+                    'is_flagged' => false,
+                    'blocked_hits' => 0,
+                    'last_seen_at' => 0,
+                ];
+            }
+            $buckets[$key]['hits'] += (int) $r->hits;
+            $buckets[$key]['rows'] += (int) $r->rows_cnt;
+            $buckets[$key]['sub_hosts'] += 1;
+            if ((int) $r->is_flagged === 1) {
+                $buckets[$key]['is_flagged'] = true;
+            }
+            $buckets[$key]['blocked_hits'] += (int) $r->blocked_hits;
+            $ls = (int) $r->last_seen_at;
+            if ($ls > $buckets[$key]['last_seen_at']) {
+                $buckets[$key]['last_seen_at'] = $ls;
+            }
+        }
+
+        $sorted = array_values($buckets);
+        usort($sorted, static fn (array $a, array $b): int => $b['hits'] <=> $a['hits']);
+
+        $topLimit = 12;
+        $topList = array_slice($sorted, 0, $topLimit);
+        $restList = array_slice($sorted, $topLimit);
+        $topHitsSum = 0;
+        foreach ($topList as &$item) {
+            $topHitsSum += $item['hits'];
+            $item['share_pct'] = $totalHits > 0 ? round(($item['hits'] / $totalHits) * 100, 1) : 0.0;
+        }
+        unset($item);
+
+        $otherHits = max(0, $totalHits - $topHitsSum);
+        $otherCount = count($restList);
+        $other = null;
+        if ($otherHits > 0 || $otherCount > 0) {
+            $other = [
+                'host' => $otherCount > 0 ? "其他 ({$otherCount} 个地址)" : '其他地址',
+                'hits' => $otherHits,
+                'count' => $otherCount,
+                'share_pct' => $totalHits > 0 ? round(($otherHits / $totalHits) * 100, 1) : 0.0,
+            ];
+        }
+
+        // 节点分布
+        $nodeDist = DB::table('v2_access_audit_logs as l')
+            ->leftJoin('v2_server as s', 's.id', '=', 'l.node_id')
+            ->where('l.user_id', $uid)
+            ->where('l.created_at', '>=', $since)
+            ->groupBy('l.node_id', 's.name')
+            ->selectRaw('l.node_id, s.name as node_name, COUNT(*) as rows_cnt, COALESCE(SUM(l.hit_count), 0) as hits, COALESCE(SUM(CASE WHEN l.is_flagged = 1 THEN 1 ELSE 0 END), 0) as flagged_rows')
+            ->orderByDesc('hits')
+            ->limit(20)
+            ->get();
+
+        // 近期源 IP (/64)
+        $recentIps = (clone $base)
+            ->where('src_ip', '!=', '')
+            ->groupBy('src_ip')
+            ->selectRaw('src_ip, COALESCE(SUM(hit_count), 0) as hits, MAX(last_seen_at) as last_seen_at')
+            ->orderByDesc('last_seen_at')
+            ->limit(10)
+            ->get();
+
+        // 用户活动时间轴
+        $bucketSec = $hours <= 6 ? 900 : ($hours <= 48 ? 3600 : 21600);
+        $driver = DB::connection()->getDriverName();
+        $bucketExpr = $driver === 'sqlite'
+            ? "(CAST(created_at / {$bucketSec} AS INTEGER) * {$bucketSec})"
+            : "(FLOOR(created_at / {$bucketSec}) * {$bucketSec})";
+        $rawTl = (clone $base)
+            ->selectRaw("{$bucketExpr} as bucket_ts, COALESCE(SUM(hit_count), 0) as total_hits, COALESCE(SUM(CASE WHEN is_flagged = 1 THEN hit_count ELSE 0 END), 0) as flagged_hits")
+            ->groupByRaw($bucketExpr)
+            ->orderBy('bucket_ts')
+            ->get();
+        $tlMap = [];
+        foreach ($rawTl as $r) {
+            $tlMap[(int) $r->bucket_ts] = ['ts' => (int) $r->bucket_ts, 'total_hits' => (int) $r->total_hits, 'flagged_hits' => (int) $r->flagged_hits];
+        }
+        $timeline = [];
+        $startBucket = intdiv($since, $bucketSec) * $bucketSec;
+        $endBucket = intdiv($now, $bucketSec) * $bucketSec;
+        for ($ts = $startBucket; $ts <= $endBucket; $ts += $bucketSec) {
+            $timeline[] = $tlMap[$ts] ?? ['ts' => $ts, 'total_hits' => 0, 'flagged_hits' => 0];
+        }
+
+        $blockedHits = (int) ($summary->blocked_hits ?? 0);
+        $flaggedHits = (int) ($summary->flagged_hits ?? 0);
+
+        return response()->json([
+            'data' => [
+                'user' => ['user_id' => $uid, 'email' => $userEmail],
+                'hours' => $hours,
+                'node_id' => $nodeId,
+                'group_by' => $groupBy,
+                'summary' => [
+                    'total_rows' => (int) ($summary->total_rows ?? 0),
+                    'total_hits' => $totalHits,
+                    'distinct_hosts' => (int) ($summary->distinct_hosts ?? 0),
+                    'distinct_groups' => count($sorted),
+                    'active_nodes' => (int) ($summary->active_nodes ?? 0),
+                    'flagged_rows' => (int) ($summary->flagged_rows ?? 0),
+                    'blocked_rows' => (int) ($summary->blocked_rows ?? 0),
+                    'first_seen_at' => (int) ($summary->first_seen_at ?? 0),
+                    'last_seen_at' => (int) ($summary->last_seen_at ?? 0),
+                ],
+                'action_breakdown' => [
+                    'direct_hits' => max(0, $totalHits - $blockedHits),
+                    'blocked_hits' => $blockedHits,
+                    'flagged_hits' => $flaggedHits,
+                ],
+                'top_hosts' => $topList,
+                'other' => $other,
+                'node_distribution' => $nodeDist,
+                'recent_ips' => $recentIps,
+                'timeline' => $timeline,
+            ],
+        ]);
+    }
+
+    /**
+     * 版本与升级中心状态（当前插件版本、最新稳定 Release、各节点上报版本与无感升级就绪度）。
+     */
+    public function upgradeStatus(Request $request): JsonResponse
+    {
+        $force = filter_var($request->query('refresh', false), FILTER_VALIDATE_BOOLEAN);
+        $cfg = AuditConfig::all();
+        $pluginVer = ReleaseUpgradeService::installedPluginVersion();
+        $desiredNodeVer = trim((string) ($cfg['desired_node_version'] ?? ''));
+        $latest = ReleaseUpgradeService::latestRelease($force);
+        $nodes = $this->computeClusterNodes(time() - 86400, time());
+
+        $pluginDir = ReleaseUpgradeService::pluginDir();
+        return response()->json([
+            'data' => [
+                'repo' => ReleaseUpgradeService::REPO,
+                'plugin_version' => $pluginVer,
+                'plugin_writable' => is_dir($pluginDir) && is_writable($pluginDir),
+                'zip_supported' => class_exists(\ZipArchive::class),
+                'desired_node_version' => $desiredNodeVer,
+                'latest_release' => $latest,
+                'nodes' => $nodes,
+                'alert_channels' => [
+                    'telegram' => AuditConfig::toBool($cfg['alert_telegram'] ?? false, false),
+                    'webhook_configured' => trim((string) ($cfg['alert_webhook_url'] ?? '')) !== '',
+                    'webhook_type' => AlertDispatcher::resolveWebhookType(
+                        (string) ($cfg['alert_webhook_type'] ?? 'auto'),
+                        (string) ($cfg['alert_webhook_url'] ?? '')
+                    ),
+                ],
+            ],
+        ]);
+    }
+
+    /**
+     * 下发或取消节点集群目标升级版本。
+     */
+    public function upgradeNodes(Request $request): JsonResponse
+    {
+        $ver = trim((string) $request->input('version', ''));
+        try {
+            $res = ReleaseUpgradeService::setDesiredNodeVersion($ver);
+            self::forgetStatsCache();
+            return response()->json(['data' => $res]);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => '保存升级目标失败：' . $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * 一键升级面板 AccessAudit 插件（强制 SHA-256 + Zip Slip 防护 + 自动备份）。
+     */
+    public function upgradePlugin(Request $request): JsonResponse
+    {
+        $tag = trim((string) $request->input('version', ''));
+        if ($tag === '') {
+            $latest = ReleaseUpgradeService::latestRelease(true);
+            $tag = trim((string) ($latest['tag_name'] ?? ''));
+        }
+        $res = ReleaseUpgradeService::upgradePlugin($tag);
+        $status = !empty($res['ok']) ? 200 : 422;
+        return response()->json(['data' => $res, 'message' => $res['message'] ?? ''], $status);
+    }
+
+    /**
+     * 测试 Telegram 与 Webhook 告警通道连通性。
+     */
+    public function testAlert(): JsonResponse
+    {
+        $res = AlertDispatcher::sendTest(AuditConfig::all());
+        return response()->json(['data' => $res, 'message' => $res['message'] ?? ''], !empty($res['ok']) ? 200 : 422);
     }
 
     /**
@@ -270,9 +613,105 @@ class AdminAuditController extends Controller
     }
 
     /**
+     * 汇总集群所有节点活跃状态、版本与审计占比。
+     *
      * @return array<int, array<string, mixed>>
      */
-    private function computeAnomalyAlerts(int $since, int $now, int $violThresh, int $hitsThresh): array
+    private function computeClusterNodes(int $since, int $now): array
+    {
+        $auditRows = DB::table('v2_access_audit_logs')
+            ->where('created_at', '>=', $since)
+            ->groupBy('node_id')
+            ->selectRaw(
+                'node_id, ' .
+                'COUNT(*) as total_rows, ' .
+                'COALESCE(SUM(hit_count), 0) as total_hits, ' .
+                'COUNT(DISTINCT user_id) as active_users, ' .
+                'COALESCE(SUM(CASE WHEN is_flagged = 1 THEN 1 ELSE 0 END), 0) as flagged_rows, ' .
+                "COALESCE(SUM(CASE WHEN action = 'block' THEN 1 ELSE 0 END), 0) as blocked_rows, " .
+                'MAX(created_at) as last_report_at'
+            )
+            ->get()
+            ->keyBy('node_id');
+
+        $auditNodeIds = $auditRows->keys()->map(static fn ($v) => (int) $v)->all();
+        $metaByNode = ReleaseUpgradeService::allNodeMeta($auditNodeIds);
+
+        $allIds = array_values(array_unique(array_merge($auditNodeIds, array_keys($metaByNode))));
+        $servers = [];
+        if (!empty($allIds)) {
+            try {
+                $servers = DB::table('v2_server')
+                    ->whereIn('id', $allIds)
+                    ->get(['id', 'name', 'type', 'port'])
+                    ->keyBy('id')
+                    ->all();
+            } catch (\Throwable) {
+                $servers = [];
+            }
+        }
+
+        $out = [];
+        foreach ($allIds as $nid) {
+            $ar = $auditRows->get($nid);
+            $meta = $metaByNode[$nid] ?? [];
+            $srv = $servers[$nid] ?? null;
+
+            $rows = $ar ? (int) $ar->total_rows : 0;
+            $hits = $ar ? (int) $ar->total_hits : 0;
+            $users = $ar ? (int) $ar->active_users : 0;
+            $flagged = $ar ? (int) $ar->flagged_rows : 0;
+            $blocked = $ar ? (int) $ar->blocked_rows : 0;
+            $lastReport = $ar ? (int) $ar->last_report_at : 0;
+            $lastMeta = (int) ($meta['last_seen_at'] ?? 0);
+            $lastSeen = max($lastReport, $lastMeta);
+
+            $age = $lastSeen > 0 ? ($now - $lastSeen) : PHP_INT_MAX;
+            $status = $age <= 600 ? 'online' : ($age <= 3600 ? 'idle' : 'stale');
+
+            $out[] = [
+                'node_id' => $nid,
+                'node_name' => $srv && !empty($srv->name) ? (string) $srv->name : ('Node #' . $nid),
+                'server_type' => $srv && !empty($srv->type) ? (string) $srv->type : '',
+                'port' => $srv && isset($srv->port) ? (int) $srv->port : 0,
+                'total_rows' => $rows,
+                'total_hits' => $hits,
+                'active_users' => $users,
+                'flagged_rows' => $flagged,
+                'blocked_rows' => $blocked,
+                'violation_rate' => $rows > 0 ? round(($flagged / $rows) * 100, 1) : 0.0,
+                'last_report_at' => $lastReport,
+                'last_seen_at' => $lastSeen,
+                'status' => $status,
+                'agent_version' => (string) ($meta['agent_version'] ?? ''),
+                'kernel' => (string) ($meta['kernel'] ?? ''),
+                'protocol' => (string) ($meta['protocol'] ?? ''),
+                'upgrade_cap' => (string) ($meta['upgrade_cap'] ?? 'disabled'),
+            ];
+        }
+
+        usort($out, static function (array $a, array $b): int {
+            $rank = ['online' => 3, 'idle' => 2, 'stale' => 1];
+            $ra = $rank[$a['status']] ?? 0;
+            $rb = $rank[$b['status']] ?? 0;
+            if ($ra !== $rb) {
+                return $rb <=> $ra;
+            }
+            if ($a['total_hits'] !== $b['total_hits']) {
+                return $b['total_hits'] <=> $a['total_hits'];
+            }
+            return $a['node_id'] <=> $b['node_id'];
+        });
+
+        return $out;
+    }
+
+    /**
+     * 异常行为检测（支持单节点与跨节点多机异常聚合升级）。
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function computeAnomalyAlerts(int $since, int $now, int $violThresh, int $hitsThresh, int $nodeId = 0): array
     {
         if ($violThresh <= 0 && $hitsThresh <= 0) {
             return [];
@@ -281,12 +720,16 @@ class AdminAuditController extends Controller
         $byUser = [];
 
         if ($violThresh > 0) {
-            $violRows = DB::table('v2_access_audit_logs as l')
+            $violQ = DB::table('v2_access_audit_logs as l')
                 ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
                 ->where('l.created_at', '>=', $since)
-                ->where('l.is_flagged', 1)
+                ->where('l.is_flagged', 1);
+            if ($nodeId > 0) {
+                $violQ->where('l.node_id', $nodeId);
+            }
+            $violRows = $violQ
                 ->groupBy('l.user_id', 'u.email')
-                ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, COALESCE(SUM(l.hit_count), 0) as flagged_hits')
+                ->selectRaw('l.user_id, u.email as user_email, COUNT(*) as flagged_records, COALESCE(SUM(l.hit_count), 0) as flagged_hits, COUNT(DISTINCT l.node_id) as node_count')
                 ->havingRaw('COUNT(*) >= ?', [$violThresh])
                 ->orderByDesc('flagged_records')
                 ->limit(15)
@@ -294,6 +737,11 @@ class AdminAuditController extends Controller
 
             foreach ($violRows as $r) {
                 $uid = (int) $r->user_id;
+                $nc = (int) $r->node_count;
+                $reasons = ["周期内命中违规 {$r->flagged_records} 条（≥{$violThresh}）"];
+                if ($nc >= 2) {
+                    $reasons[] = "跨 {$nc} 台节点并发触发违规";
+                }
                 $byUser[$uid] = [
                     'user_id' => $uid,
                     'user_email' => $r->user_email,
@@ -302,18 +750,23 @@ class AdminAuditController extends Controller
                     'flagged_hits' => (int) $r->flagged_hits,
                     'burst_hits_1h' => 0,
                     'distinct_hosts_1h' => 0,
-                    'reasons' => ["周期内命中违规 {$r->flagged_records} 条（≥{$violThresh}）"],
+                    'node_count' => $nc,
+                    'reasons' => $reasons,
                 ];
             }
         }
 
         if ($hitsThresh > 0) {
             $burstSince = $now - 3600;
-            $burstRows = DB::table('v2_access_audit_logs as l')
+            $burstQ = DB::table('v2_access_audit_logs as l')
                 ->leftJoin('v2_user as u', 'u.id', '=', 'l.user_id')
-                ->where('l.created_at', '>=', $burstSince)
+                ->where('l.created_at', '>=', $burstSince);
+            if ($nodeId > 0) {
+                $burstQ->where('l.node_id', $nodeId);
+            }
+            $burstRows = $burstQ
                 ->groupBy('l.user_id', 'u.email')
-                ->selectRaw('l.user_id, u.email as user_email, COALESCE(SUM(l.hit_count), 0) as burst_hits, COUNT(DISTINCT l.target_host) as distinct_hosts')
+                ->selectRaw('l.user_id, u.email as user_email, COALESCE(SUM(l.hit_count), 0) as burst_hits, COUNT(DISTINCT l.target_host) as distinct_hosts, COUNT(DISTINCT l.node_id) as node_count')
                 ->havingRaw('COALESCE(SUM(l.hit_count), 0) >= ?', [$hitsThresh])
                 ->orderByDesc('burst_hits')
                 ->limit(15)
@@ -323,21 +776,28 @@ class AdminAuditController extends Controller
                 $uid = (int) $r->user_id;
                 $hits = (int) $r->burst_hits;
                 $hosts = (int) $r->distinct_hosts;
+                $nc = (int) $r->node_count;
                 $reason = "近 1 小时高频访问 {$hits} 次（{$hosts} 个域名，≥{$hitsThresh}）";
                 if (isset($byUser[$uid])) {
                     $byUser[$uid]['burst_hits_1h'] = $hits;
                     $byUser[$uid]['distinct_hosts_1h'] = $hosts;
+                    $byUser[$uid]['node_count'] = max($byUser[$uid]['node_count'], $nc);
                     $byUser[$uid]['reasons'][] = $reason;
                 } else {
+                    $reasons = [$reason];
+                    if ($nc >= 2) {
+                        $reasons[] = "跨 {$nc} 台节点并发突发";
+                    }
                     $byUser[$uid] = [
                         'user_id' => $uid,
                         'user_email' => $r->user_email,
-                        'severity' => $hits >= $hitsThresh * 3 ? 'high' : 'medium',
+                        'severity' => ($hits >= $hitsThresh * 3 || $nc >= 2) ? 'high' : 'medium',
                         'flagged_records' => 0,
                         'flagged_hits' => 0,
                         'burst_hits_1h' => $hits,
                         'distinct_hosts_1h' => $hosts,
-                        'reasons' => [$reason],
+                        'node_count' => $nc,
+                        'reasons' => $reasons,
                     ];
                 }
             }
@@ -357,6 +817,33 @@ class AdminAuditController extends Controller
         });
 
         return array_slice($list, 0, 10);
+    }
+
+    /**
+     * 把主机名归并为主域名（如 sub.a.googleapis.com -> googleapis.com，IP 字面量原样保留）。
+     */
+    public static function extractRootDomain(string $host): string
+    {
+        $h = strtolower(trim($host, " \t\n\r\0\x0B.[]"));
+        if ($h === '' || filter_var($h, FILTER_VALIDATE_IP) !== false) {
+            return $h;
+        }
+        if (substr_count($h, ':') === 1 && preg_match('/^(.+):[0-9]+$/', $h, $m)) {
+            $h = trim($m[1], '.');
+            if ($h === '' || filter_var($h, FILTER_VALIDATE_IP) !== false) {
+                return $h;
+            }
+        }
+        $parts = explode('.', $h);
+        $cnt = count($parts);
+        if ($cnt <= 2) {
+            return $h;
+        }
+        $lastTwo = $parts[$cnt - 2] . '.' . $parts[$cnt - 1];
+        if (in_array($lastTwo, self::MULTI_LABEL_TLDS, true) && $cnt >= 3) {
+            return $parts[$cnt - 3] . '.' . $lastTwo;
+        }
+        return $lastTwo;
     }
 
     /**
@@ -410,6 +897,7 @@ class AdminAuditController extends Controller
     private static function forgetStatsCache(): void
     {
         foreach ([6, 24, 168] as $h) {
+            Cache::forget("access_audit:stats:v3:{$h}:n0");
             Cache::forget("access_audit:stats:v2:{$h}");
         }
     }
@@ -444,7 +932,7 @@ class AdminAuditController extends Controller
             if ($out === false) {
                 return;
             }
-            fwrite($out, "\xEF\xBB\xBF"); // UTF-8 BOM，Excel 直接打开不乱码
+            fwrite($out, "\xEF\xBB\xBF");
             fputcsv($out, ['ID', '时间', 'UID', '邮箱', '节点ID', '节点名', '源IP', '目标域名', '端口', '协议', '动作', '次数', '违规', '命中规则']);
 
             $written = 0;
@@ -513,17 +1001,12 @@ class AdminAuditController extends Controller
         }
 
         if ($deleted > 0) {
-            foreach ([6, 24, 168] as $h) {
-                Cache::forget("access_audit:stats:v2:{$h}");
-            }
+            self::forgetStatsCache();
         }
 
         return response()->json(['data' => ['deleted' => $deleted, 'older_than_days' => $days]]);
     }
 
-    /**
-     * 防御 Excel / LibreOffice CSV 公式注入（=, +, -, @, TAB, CR）。
-     */
     private static function csvSafe(mixed $v): string
     {
         $s = (string) $v;

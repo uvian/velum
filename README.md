@@ -25,7 +25,11 @@ curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/inst
 按提示依次输入面板地址、通讯密钥与节点 ID 后，脚本会**先向面板实时拉取该节点的协议/安全模式/端口/可用用户数供你核对确认**（若因历史迁移 `code` 撞号拉错协议，可当场选择面板实际协议走官方 V1 UniProxy 接口精确匹配，无需改库），也支持**再次运行脚本在同一台机器上按不同端口并行部署多个独立节点实例**；同时内置运维命令：
 
 ```bash
-# 仅升级程序/镜像并重启全部实例（保留配置，自动备份 .bak）
+# 多实例统一状态总览 + 全链路体检（协议/端口/REALITY PQC/时钟偏移/BBR/健康检查）
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --status
+# 开启面板 AccessAudit 看板一键无感升级守卫（特权分离 + SHA256 + -smoke 预检 + 失败自动回滚）
+curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --enable-auto-upgrade
+# 手动升级程序/镜像并重启全部实例（保留配置，自动备份 .bak，失败自动回滚）
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --upgrade
 # 10 秒回滚到上一个版本（自动恢复全部实例）
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | sudo bash -s -- --rollback
@@ -35,8 +39,10 @@ curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/inst
 # 无人值守批量部署（可选 --node-type 精确限定协议）
 curl -fsSL https://raw.githubusercontent.com/uvian/xboard-core/main/scripts/install.sh | \
   sudo bash -s -- --yes --mode systemd --api-host https://ui.example.com --api-key 'YOUR_TOKEN' --node-id 8 --node-type vless --audit true --legacy-x25519 false
-# 随时探测核验现有配置实际从面板拉到的协议/端口/用户数
+# 本机全链路体检 / 协议探测 / 后量子密钥套装一键生成
+sudo xboard-core -doctor -all
 sudo xboard-core -probe -c /etc/xboard-core/config.yaml
+sudo xboard-core -keygen-pqc -node-match "JP-Reality"
 ```
 
 ### 方式 2：Docker Compose（零配置文件 `.env` 驱动）
@@ -54,10 +60,10 @@ docker compose up -d
 ## 目录
 
 ```
-cmd/xboard-core/          # 入口（node/machine 模式 / SIGHUP 热重载 / 可选 Bearer 鉴权 / 多协议+PQ smoke）
-internal/config/          # YAML + 环境变量零配置加载与校验（含 Gate / Audit / Cert / ECH / API Token 配置）
-internal/panel/           # 官方原版 Xboard V2 契约（ETag + msgpack + gzip 审计上报 + 重试日志全脱敏）
-internal/kernel/          # 内核抽象（专注 Xray REALITY/PQC，sing-box 可选关闭）
+cmd/xboard-core/          # 入口（node/machine 模式 / -probe / -doctor / -keygen-pqc / 无感升级触发器 / SIGHUP 热重载）
+internal/config/          # YAML + 环境变量零配置加载与校验（含 node_type / Gate / Audit / Cert / ECH / Upgrade）
+internal/panel/           # 官方原版 Xboard V2 + V1 UniProxy(node_type) 契约（ETag + msgpack + gzip 审计 + 元信息心跳 + 全脱敏）
+internal/kernel/          # 内核抽象（专注 Xray REALITY/PQC，sing-box 子进程按需隔离）
 internal/kernel/xray/     # 配置构建（安全默认 + VLESS PQ + 服务端 ECH + dest PQC/证书体量探活 + 删用户即时断流）
 internal/gate/            # 防激增设备数（IPv6 /64 聚合 + 活跃连接追踪 + LRU 驱逐）+ 单用户/单节点并发上限 + 限速
 internal/certmgr/         # 节点侧 ACME 自动证书签发（HTTP-01 / DNS-01 Cloudflare & httpreq）与自动续期
@@ -67,12 +73,12 @@ internal/traffic/         # 每用户流量计数与上报
 internal/metrics/         # Prometheus 指标（含 PQC/证书/踢断/限流）+ 健康检查 + /audit/recent
 third_party/xray/         # vendored Xray-core + 极简 usergate 补丁（含活跃连接即时踢断，源码不入库）
 third_party/reality/      # vendored xtls/reality + 可开关 X25519 过渡兼容补丁（源码不入库）
-panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.2.1（异常预警 + 一键封禁闭环 + UA 感知 PQC 订阅增强 + node_type 防撞号）
-deploy/                   # 生产加固 systemd 服务文件与 Grafana Prometheus 监控面板模板（含 v0.3.0 PQC/安全面板）
+panel-plugin/AccessAudit/ # 官方原版 Xboard 原生插件 v1.3.0（集群视图 + 用户环形/柱状画像 + Webhook + 插件/节点一键升级中心）
+deploy/                   # 生产加固 systemd、Grafana 监控面板与 Prometheus Alertmanager 告警规则（prometheus-alerts.yml）
 Dockerfile                # 多阶段与预编译双目标镜像定义（linux/amd64, linux/arm64）
 docker-compose.yml        # 开箱即用 host 网络模式 Compose 模板（配合 .env.example）
-scripts/                  # vendor / patches / verify / bump-xray / install(引导式+回滚) / linux-e2e
-docs/                     # 架构决策记录、契约文档与生产灰度清单
+scripts/                  # vendor / patches / verify / bump-xray + audit-xray-upgrade / install(多实例+体检+无感升级) / linux-e2e
+docs/                     # 架构决策记录、契约文档、量化评估报告与生产灰度清单
 ```
 
 ## 构建

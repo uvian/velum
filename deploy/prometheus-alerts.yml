@@ -1,0 +1,104 @@
+# xboard-core Prometheus / Alertmanager 告警规则模板
+# 使用方式：放入 Prometheus rule_files（如 /etc/prometheus/rules/xboard-core.yml）并执行 promtool check rules 校验。
+groups:
+  - name: xboard-core.rules
+    interval: 30s
+    rules:
+      - alert: XboardCoreDown
+        expr: up{job=~"xboard-core.*"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "xboard-core 节点进程离线 ({{ $labels.instance }})"
+          description: "Prometheus 连续 2 分钟无法抓取 {{ $labels.instance }} 的 /metrics，请检查 systemctl status xboard-core*。"
+
+      - alert: XboardCorePanelPullStalled
+        expr: (time() - xboard_core_last_pull_ok_timestamp) > 300 and xboard_core_last_pull_ok_timestamp > 0
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "节点超过 5 分钟未能成功同步 Xboard 面板 ({{ $labels.instance }})"
+          description: "距上次面板拉取成功已过去 {{ $value | humanizeDuration }}，请检查面板连通性、WAF 策略或 server_token。"
+
+      - alert: XboardCoreZeroUsers
+        expr: xboard_core_users == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点可用用户数为 0 ({{ $labels.instance }})"
+          description: "节点当前无可用用户，所有客户端连接将被拒绝。若存在历史迁移 code 撞号，请为该节点配置 node.node_type（运行 xboard-core -probe 核验）。"
+
+      - alert: XboardCoreRealityDestDown
+        expr: xboard_core_reality_dest_ok == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "REALITY 伪装目标 TLS 1.3 探活失败 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 连续 5 分钟无法与 REALITY dest 建立有效 TLS 1.3 握手，请立即更换可用伪装站点。"
+
+      - alert: XboardCoreRealityDestLacksPQC
+        expr: xboard_core_reality_dest_ok == 1 and xboard_core_reality_dest_pqc == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "REALITY 伪装目标未协商后量子 X25519MLKEM768 ({{ $labels.instance }})"
+          description: "当前伪装目标不支持 X25519MLKEM768（仅回落经典曲线），建议切换至支持 PQC 的伪装站点以降低指纹差异。"
+
+      - alert: XboardCoreCertExpiringSoon
+        expr: xboard_core_cert_expiry_timestamp > 0 and (xboard_core_cert_expiry_timestamp - time()) < 14 * 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点 TLS 证书将在 14 天内过期 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 托管证书剩余有效期不足 {{ $value | humanizeDuration }}，请检查 certmgr ACME 续期日志。"
+
+      - alert: XboardCoreCertExpiringCritical
+        expr: xboard_core_cert_expiry_timestamp > 0 and (xboard_core_cert_expiry_timestamp - time()) < 3 * 86400
+        for: 15m
+        labels:
+          severity: critical
+        annotations:
+          summary: "节点 TLS 证书不足 3 天即将过期 ({{ $labels.instance }})"
+          description: "节点 {{ $labels.instance }} 证书即将过期（剩余 {{ $value | humanizeDuration }}），请立即排查 80 端口或 DNS-01 凭据。"
+
+      - alert: XboardCoreNodeConnLimitHitting
+        expr: increase(xboard_core_node_conn_limit_rejects_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点触发全局并发连接上限 ({{ $labels.instance }})"
+          description: "近 5 分钟内节点 {{ $labels.instance }} 因 gate.max_conns_per_node 拒绝了 {{ $value | printf \"%.0f\" }} 次建连，请检查是否存在滥用或适当调高阈值。"
+
+      - alert: XboardCoreUserConnLimitBurst
+        expr: increase(xboard_core_conn_limit_rejects_total[5m]) > 20
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "单用户并发连接限流频繁触发 ({{ $labels.instance }})"
+          description: "近 5 分钟内单用户并发上限拒绝 {{ $value | printf \"%.0f\" }} 次，请在 AccessAudit 看板排查异常 BT/扫描用户。"
+
+      - alert: XboardCoreAuditDrops
+        expr: increase(xboard_core_audit_dropped_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点访问审计队列出现丢弃 ({{ $labels.instance }})"
+          description: "近 5 分钟内节点 {{ $labels.instance }} 丢弃了 {{ $value | printf \"%.0f\" }} 条审计记录，请检查面板 AccessAudit 接口响应速度或数据库连接池。"
+
+      - alert: XboardCoreReloadErrors
+        expr: increase(xboard_core_reload_errors_total[10m]) > 0
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "节点拉取/重载配置连续出错 ({{ $labels.instance }})"
+          description: "近 10 分钟内 {{ $labels.instance }} 出现 {{ $value | printf \"%.0f\" }} 次拉取或重载失败，请执行 journalctl -u xboard-core* -n 50 排查。"

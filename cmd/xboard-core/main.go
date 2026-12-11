@@ -33,10 +33,11 @@ import (
 	"github.com/xboard-ng/xboard-core/internal/sysinfo"
 	"github.com/xboard-ng/xboard-core/internal/traffic"
 	"github.com/xtls/xray-core/app/usergate"
+	xraycore "github.com/xtls/xray-core/core"
 )
 
-// version 默认值，正式发版通过 -ldflags "-X main.version=v0.3.1" 注入真实版本号。
-var version = "0.3.1"
+// version 默认值，正式发版通过 -ldflags "-X main.version=v0.4.0" 注入真实版本号。
+var version = "0.4.0"
 
 // auditBridge 把 vendored xray 的 usergate.AuditEvent 桥接到 internal/audit.Collector。
 type auditBridge struct{ c *audit.Collector }
@@ -67,6 +68,12 @@ func run() error {
 	}
 	if hasArg("-probe") || hasArg("--probe") {
 		return runProbe(context.Background(), os.Args[1:], os.Stdout)
+	}
+	if hasArg("-doctor") || hasArg("--doctor") {
+		return runDoctor(context.Background(), os.Args[1:], os.Stdout)
+	}
+	if hasArg("-keygen-pqc") || hasArg("--keygen-pqc") {
+		return runKeygenPQC(os.Args[1:], os.Stdout)
 	}
 	if hasArg("-version") || hasArg("--version") {
 		fmt.Println(version)
@@ -408,6 +415,17 @@ func buildRegistry(cfg *config.Conf, g *gate.Gate) *kernel.Registry {
 
 // newRunner 每个节点一条：独立的内核实例、流量计数器与标签。
 func newRunner(cfg *config.Conf, c *panel.Client, g *gate.Gate, mx *metrics.Registry) *runner {
+	if c != nil {
+		capState := "disabled"
+		if cfg.Upgrade.Enabled {
+			capState = "enabled"
+		}
+		c.SetMeta(panel.ClientMeta{
+			Version:    version,
+			Kernel:     "xray/v" + strings.TrimPrefix(xraycore.Version(), "v"),
+			UpgradeCap: capState,
+		})
+	}
 	return &runner{
 		cfg:           cfg,
 		client:        c,
@@ -415,6 +433,7 @@ func newRunner(cfg *config.Conf, c *panel.Client, g *gate.Gate, mx *metrics.Regi
 		gate:          g,
 		traffic:       traffic.NewCollector(),
 		metrics:       mx,
+		upgrade:       newUpgradeTrigger(),
 		since:         time.Now(),
 		pull:          time.Duration(cfg.Node.PullEvery) * time.Second,
 		resched:       make(chan time.Duration, 1),
@@ -432,6 +451,7 @@ type runner struct {
 	certs    *certmgr.Manager
 	traffic  *traffic.Collector
 	metrics  *metrics.Registry
+	upgrade  *upgradeTrigger
 
 	node   *panel.NodeConfig
 	kernel kernel.Kernel
@@ -524,7 +544,7 @@ func (r *runner) loop(ctx context.Context) error {
 	defer reportTick.Stop()
 
 	var rulesTickC <-chan time.Time
-	if r.cfg.Audit.Enabled && r.cfg.Audit.ReportToPanel {
+	if (r.cfg.Audit.Enabled && r.cfg.Audit.ReportToPanel) || r.cfg.Upgrade.Enabled {
 		every := time.Duration(r.cfg.Audit.BlockSyncEverySec) * time.Second
 		if every < 5*time.Second {
 			every = 300 * time.Second
@@ -532,7 +552,7 @@ func (r *runner) loop(ctx context.Context) error {
 		rt := time.NewTicker(every)
 		defer rt.Stop()
 		rulesTickC = rt.C
-		// 启动首拍先拉一次主动封禁规则，让内核直接带着规则启动，避免多重启一次。
+		// 启动首拍先拉一次主动封禁规则与目标升级版本，让内核直接带着规则启动，避免多重启一次。
 		r.syncAuditRules(ctx, false)
 	}
 
@@ -603,7 +623,7 @@ func (r *runner) loop(ctx context.Context) error {
 }
 
 func (r *runner) syncAuditRules(ctx context.Context, triggerReload bool) {
-	if r.client == nil || !r.cfg.Audit.Enabled || !r.cfg.Audit.ReportToPanel {
+	if r.client == nil || !((r.cfg.Audit.Enabled && r.cfg.Audit.ReportToPanel) || r.cfg.Upgrade.Enabled) {
 		return
 	}
 	r.applyMu.Lock()
@@ -613,7 +633,7 @@ func (r *runner) syncAuditRules(ctx context.Context, triggerReload bool) {
 		return
 	}
 	sctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	rules, changed, err := r.client.AuditRules(sctx, r.cfg.Audit.RulesPath)
+	res, err := r.client.AuditRulesWithMeta(sctx, r.cfg.Audit.RulesPath)
 	cancel()
 	if err != nil {
 		if errors.Is(err, panel.ErrNotFound) {
@@ -627,14 +647,23 @@ func (r *runner) syncAuditRules(ctx context.Context, triggerReload bool) {
 		return
 	}
 
+	if r.cfg.Upgrade.Enabled && r.upgrade != nil && res.DesiredVersion != "" {
+		if _, uerr := r.upgrade.maybeRequest(true, r.cfg.Upgrade.TriggerFile, version, res.DesiredVersion); uerr != nil {
+			slog.Warn("write upgrade trigger failed", "desired", res.DesiredVersion, "err", uerr)
+		}
+	}
+	if !r.cfg.Audit.Enabled {
+		return
+	}
+
 	r.applyMu.Lock()
-	r.auditBlockRules = append([]string(nil), rules...)
-	r.metrics.AuditBlockRules.Store(int64(len(rules)))
+	r.auditBlockRules = append([]string(nil), res.Rules...)
+	r.metrics.AuditBlockRules.Store(int64(len(res.Rules)))
 	curNode := r.node
 	r.applyMu.Unlock()
 
-	if changed {
-		slog.Info("audit block rules synced", "count", len(rules))
+	if res.Changed {
+		slog.Info("audit block rules synced", "count", len(res.Rules))
 		if triggerReload && curNode != nil {
 			if err := r.apply(ctx, curNode, nil, true); err != nil {
 				slog.Error("reload after audit block rules change failed", "err", err)
@@ -817,6 +846,7 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 			return err
 		}
 		r.kernel, r.node, r.users = k, node, users
+		r.updateClientMetaLocked(k, node)
 		if k.Name() != "xray" && !r.gateWarned {
 			r.gateWarned = true
 			slog.Warn("该协议由 sing-box 承载：设备数限制与限速在此节点不生效",
@@ -846,6 +876,7 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		}
 		r.node = node
 		r.users = users
+		r.updateClientMetaLocked(k, node)
 		r.metrics.Users.Store(int64(len(users)))
 		r.metrics.KernelRestarts.Add(1)
 		slog.Info("kernel reloaded", "tag", node.Tag, "protocol", node.Protocol,
@@ -875,6 +906,26 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		}
 	}
 	return nil
+}
+
+func (r *runner) updateClientMetaLocked(k kernel.Kernel, node *panel.NodeConfig) {
+	if r.client == nil || node == nil {
+		return
+	}
+	kern := "xray/v" + strings.TrimPrefix(xraycore.Version(), "v")
+	if k != nil && k.Name() != "xray" {
+		kern = k.Name()
+	}
+	capState := "disabled"
+	if r.cfg != nil && r.cfg.Upgrade.Enabled {
+		capState = "enabled"
+	}
+	r.client.SetMeta(panel.ClientMeta{
+		Version:    version,
+		Kernel:     kern,
+		Protocol:   fmt.Sprintf("%s/%s/%d", node.Protocol, securityLabel(node), node.ServerPort),
+		UpgradeCap: capState,
+	})
 }
 
 func (r *runner) maybeProbeRealityLocked(ctx context.Context, node *panel.NodeConfig) {

@@ -13,7 +13,8 @@ jobs:
 
       - uses: actions/setup-go@v7
         with:
-          go-version: "1.27.x"
+          go-version-file: go.mod
+          check-latest: true
 
       - name: vendor Xray-core + REALITY & apply patches
         run: make vendor
@@ -32,21 +33,23 @@ jobs:
       - name: upstream dispatcher & usergate tests (-race)
         run: cd third_party/xray && go test -race ./app/dispatcher/... ./app/usergate/...
 
-      - name: govulncheck (Go CVE gate)
-        run: |
-          go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./cmd/... ./internal/...
-
       - name: build & verify
         run: bash scripts/verify.sh
+
+      - name: govulncheck (Go binary CVE gate)
+        run: |
+          GOTOOLCHAIN="$(go env GOVERSION)" go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" -mode=binary ./bin/xboard-core
 
   php-plugin-lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: lint AccessAudit PHP plugin, Dashboard JS & Grafana JSON
+      - name: lint AccessAudit PHP plugin, Dashboard JS, Shell scripts & Monitoring templates
         run: |
           find panel-plugin/AccessAudit -name '*.php' -print0 | xargs -0 -n1 php -l
           python3 -m json.tool panel-plugin/AccessAudit/config.json >/dev/null
           python3 -m json.tool deploy/grafana-dashboard.json >/dev/null
+          bash -n scripts/install.sh scripts/bump-xray.sh scripts/audit-xray-upgrade.sh scripts/e2e/linux-e2e.sh
+          python3 -c 'import sys; s=open("deploy/prometheus-alerts.yml").read(); assert "XboardCoreDown" in s and "XboardCoreRealityDestDown" in s'
           node -e 'const fs=require("fs"),vm=require("vm");const h=fs.readFileSync("panel-plugin/AccessAudit/resources/views/dashboard.blade.php","utf8");if(/\sonclick\s*=|\sonchange\s*=|\soninput\s*=/i.test(h))throw new Error("inline handler");for(const m of h.matchAll(/<script>([\s\S]*?)<\/script>/g))new vm.Script(m[1]);console.log("dashboard JS syntax + XSS hygiene ok")'

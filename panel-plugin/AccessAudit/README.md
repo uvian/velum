@@ -1,4 +1,4 @@
-# AccessAudit v1.2.1 — Xboard 分用户访问审计与 REALITY / PQC 增强插件
+# AccessAudit v1.3.0 — Xboard 分用户访问审计、可视化画像与一键升级插件
 
 > 🔗 **快捷入口**：[一键打开用户访问审计看板](/plugin/access-audit/dashboard)
 
@@ -6,18 +6,23 @@
 
 ## 核心能力
 
-1. **分用户访问网站日志入库与现代化可视化看板**：
-   - 接收 `xboard-core` 节点端嗅探（TLS SNI / HTTP Host / QUIC）并窗口聚合后的 gzip 批量访问日志；
+1. **多节点集群视图 + 用户访问环形/柱状可视化画像**：
+   - 接收 `xboard-core` 节点端嗅探（TLS SNI / HTTP Host / QUIC）并窗口聚合后的 gzip 批量访问日志与版本/内核心跳元信息；
    - 复用 Xboard 原生 `server.v2` 中间件鉴权（无需额外密钥），并支持 `node_type` 精确归属节点 ID（兼容历史迁移防撞号）；
-   - 看板视觉与 Xboard 后台 shadcn/ui Slate 风格及亮/暗主题（`vite-ui-theme`）无缝统一，支持 Firefox/Chrome 容器凭据自动回退、快速分流标签（全部/仅违规/仅拦截/放行）、活跃筛选芯片、一键复制、骨架屏加载、吸顶表头、快捷键（`/`、`r`、`Esc`）与零外部依赖交互趋势图；
-   - 零修改后台源码，自动在 Xboard 管理后台左侧菜单与本插件卡片注入「审计看板」一键跳转按钮（可在配置中开关）。
-2. **异常行为预警 + 看板一键封禁闭环**：
-   - 自动检测周期内高频违规用户与近 1 小时突发访问用户（阈值 `anomaly_threshold_violations` / `anomaly_threshold_hits` 可配置），在看板顶部弹出预警并支持一键下钻排查；
-   - 热门域名与明细日志均支持 **一键「封禁」**（可选 `domain:` 整域含子域 或 `full:` 精确主机）以及 **在线主动拦截规则管理弹窗**（`GET/POST /api/v2/plugin/access-audit/admin/block-rules`）；
-   - `block_rules`（及 `violation_rules` 行首 `block:`）通过 `/api/v2/plugin/access-audit/rules`（带 ETag/304）自动增量同步到 `xboard-core` 并在 Xray 路由层直接阻断（`action=block`）。
-3. **零侵入后量子（PQC）订阅增强**：
-   - **ClashMeta / Mihomo REALITY**：自动为 `/api/v1/client/subscribe` 返回的 REALITY 节点补齐 `support-x25519mlkem768: true`，无需改动官方 `ClashMeta.php`；
-   - **按 UA 精准注入后量子参数（v1.2.0 新增）**：开启 `inject_pqc_vless_uri` 并配置 `pqc_subscription_overrides`（`<节点关键词或 *> | pqv=<mldsa65Verify> | enc=<vlessEncryption>`）后，仅对现代 PQC 客户端 UA（v2rayN / v2rayNG / Shadowrocket / Hiddify / Happ / NekoBox / Streisand / Karing / Mihomo）注入 `pqv` / `encryption`，老客户端原样返回零断连。
+   - **多节点集群 Bento 状态条**：实时展示每台节点在线状态、版本/过期标示、协议端口与违规占比，点击卡片联动全页筛选；
+   - **用户访问地址可视化画像**：选择任意活跃用户，支持 **环形占比图 / 水平柱状图 / 双图并排** 与 **主域名归并 / 完整主机名** 切换，直观洞察单用户高频域名、分布节点与源 IP `/64`；
+   - 零外部 CDN、零内联事件处理（防 XSS）、同步 Xboard `vite-ui-theme` 亮/暗主题并兼容 Firefox 容器凭据自动回退；自动在 Xboard 管理后台左侧菜单与本插件卡片注入「审计看板」入口。
+2. **跨节点异常预警 + 多渠道告警 + 看板一键封禁闭环**：
+   - 自动检测周期内高频违规、近 1 小时突发访问及 **跨多节点并发异常**，在看板顶部弹出预警并支持一键查看用户环形画像或下钻明细；
+   - 支持 **Telegram Bot + 企业微信 / 飞书（含签名）/ Discord / Bark / 通用 Webhook**（内置 SSRF 内网地址阻断、10 分钟去重与看板内一键测试推送）；
+   - 热门域名、用户画像图例与明细日志均支持 **一键「封禁」**（`domain:` / `full:`），自动通过 `/rules`（ETag/304）同步到节点 Xray 路由层阻断（`action=block`）。
+3. **版本与一键升级中心（面板插件 + 后端节点无感升级）**：
+   - 自动检测官方最新稳定版 Release（忽略 Pre-release）；
+   - **一键升级面板插件**：强制校验 `SHA256SUMS.txt` + Zip Slip/符号链接防护 + 自动备份旧版至 `storage/app/access-audit-backups/`（只读容器自动给出手动命令与下载链接）；
+   - **一键下发全集群节点无感升级**：向开启了特权分离守卫（`install.sh --enable-auto-upgrade`）的节点下发严格语义版本 `vX.Y.Z`，节点自动完成 SHA-256 校验、`-smoke` 预检、平滑重启与 10 秒 `/healthz` 失败自动回滚。
+4. **零侵入后量子（PQC）订阅增强**：
+   - **ClashMeta / Mihomo REALITY**：自动为 `/api/v1/client/subscribe` 返回的 REALITY 节点补齐 `support-x25519mlkem768: true`；
+   - **按 UA 精准注入后量子参数**：配合节点端 `xboard-core -keygen-pqc` 生成的 `pqc_subscription_overrides`，仅对支持后量子特性的现代客户端 UA 注入 `pqv` / `encryption`，老客户端原样返回零断连。
 
 ## 安装与升级
 

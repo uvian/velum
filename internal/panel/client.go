@@ -30,6 +30,14 @@ import (
 //
 // 鉴权：query `token` + `node_id`（middleware ServerV2.php）。面板忽略 node_type，我们不发。
 // 机器模式：query `machine_id` + `token`，此时节点列表由 handshake 下发（M2 里程碑实现）。
+// ClientMeta 描述当前节点进程上报给 AccessAudit 插件的只读运行元信息（通过 HTTP 请求头携带，零额外请求）。
+type ClientMeta struct {
+	Version    string // e.g. "v0.4.0"
+	Kernel     string // e.g. "xray/v26.11.9"
+	Protocol   string // e.g. "vless/reality/443"
+	UpgradeCap string // "enabled" | "disabled"
+}
+
 type Client struct {
 	base     string
 	token    string
@@ -40,12 +48,15 @@ type Client struct {
 
 	kaOnce sync.Once
 
-	mu         sync.RWMutex
-	nodeETag   string
-	userETag   string
-	rulesETag  string
-	rulesCache []string
-	cache      *NodeConfig
+	mu              sync.RWMutex
+	nodeETag        string
+	userETag        string
+	rulesETag       string
+	rulesCache      []string
+	desiredVerCache string
+	cache           *NodeConfig
+	meta            ClientMeta
+	lastServerDate  time.Time
 }
 
 func New(base string, nodeID int, token string, timeout time.Duration) *Client {
@@ -66,7 +77,7 @@ func NewWithType(base string, nodeID int, nodeType, token string, timeout time.D
 		SetTimeout(timeout).
 		SetRetryCount(2).
 		SetLogger(&redactedRestyLogger{client: cli}).
-		SetHeader("User-Agent", "xboard-core/0.3 (+https://github.com/uvian/xboard-core)")
+		SetHeader("User-Agent", "xboard-core/0.4 (+https://github.com/uvian/xboard-core)")
 	cli.http = c
 	return cli
 }
@@ -96,6 +107,54 @@ func (c *Client) NodeID() int { return c.node }
 
 // NodeType 返回客户端显式限定的协议类型（空表示默认走 V2 接口）。
 func (c *Client) NodeType() string { return c.nodeType }
+
+// SetMeta 更新随 AccessAudit 请求携带的节点元信息（版本、内核、协议端口、自动升级能力）。
+func (c *Client) SetMeta(m ClientMeta) {
+	c.mu.Lock()
+	c.meta = m
+	c.mu.Unlock()
+}
+
+// LastServerDate 返回最近一次面板 HTTP 响应的 Date 头时间（用于 -doctor 检查宿主机时钟偏移）。
+func (c *Client) LastServerDate() time.Time {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.lastServerDate
+}
+
+func (c *Client) recordServerDate(r *resty.Response) {
+	if r == nil {
+		return
+	}
+	raw := strings.TrimSpace(r.Header().Get("Date"))
+	if raw == "" {
+		return
+	}
+	if t, err := http.ParseTime(raw); err == nil {
+		c.mu.Lock()
+		c.lastServerDate = t
+		c.mu.Unlock()
+	}
+}
+
+func (c *Client) applyMetaHeaders(req *resty.Request) *resty.Request {
+	c.mu.RLock()
+	m := c.meta
+	c.mu.RUnlock()
+	if m.Version != "" {
+		req = req.SetHeader("X-Xboard-Core-Version", m.Version)
+	}
+	if m.Kernel != "" {
+		req = req.SetHeader("X-Xboard-Core-Kernel", m.Kernel)
+	}
+	if m.Protocol != "" {
+		req = req.SetHeader("X-Xboard-Core-Protocol", m.Protocol)
+	}
+	if m.UpgradeCap != "" {
+		req = req.SetHeader("X-Xboard-Core-Upgrade-Cap", m.UpgradeCap)
+	}
+	return req
+}
 
 // useV1UniProxy 判断是否应使用带 node_type 限定的 V1 UniProxy 节点接口。
 func (c *Client) useV1UniProxy() bool {
@@ -131,6 +190,7 @@ func (c *Client) do(ctx context.Context, method, path string, prep func(*resty.R
 			r, lastErr = req.Post(c.base + path)
 		}
 		if lastErr == nil {
+			c.recordServerDate(r)
 			return r, nil
 		}
 		if !isConnReset(lastErr) {
@@ -377,7 +437,7 @@ func (c *Client) ReportAudit(ctx context.Context, reportPath string, records any
 	body := gzBuf.Bytes()
 
 	r, err := c.do(ctx, http.MethodPost, reportPath, func(req *resty.Request) *resty.Request {
-		return req.
+		return c.applyMetaHeaders(req).
 			SetHeader("Content-Type", "application/json").
 			SetHeader("Content-Encoding", "gzip").
 			SetBody(body)
@@ -394,43 +454,70 @@ func (c *Client) ReportAudit(ctx context.Context, reportPath string, records any
 	return nil
 }
 
+// AuditRulesResult 包含主动封禁规则列表及面板下发的可选目标升级版本。
+type AuditRulesResult struct {
+	Rules          []string
+	DesiredVersion string
+	Changed        bool
+}
+
 // AuditRules 从 Xboard AccessAudit 插件拉取主动封禁规则列表（支持 ETag/304 与 404 ErrNotFound）。
 func (c *Client) AuditRules(ctx context.Context, rulesPath string) ([]string, bool, error) {
+	res, err := c.AuditRulesWithMeta(ctx, rulesPath)
+	if err != nil {
+		return nil, false, err
+	}
+	return res.Rules, res.Changed, nil
+}
+
+// AuditRulesWithMeta 拉取主动封禁规则并同时接收面板可选下发的 desired_version（零额外 RTT）。
+func (c *Client) AuditRulesWithMeta(ctx context.Context, rulesPath string) (*AuditRulesResult, error) {
 	if strings.TrimSpace(rulesPath) == "" {
 		rulesPath = "/api/v2/plugin/access-audit/rules"
 	}
 	r, err := c.do(ctx, http.MethodGet, rulesPath, func(req *resty.Request) *resty.Request {
+		req = c.applyMetaHeaders(req)
 		if et := c.etagRules(); et != "" {
 			req = req.SetHeader("If-None-Match", et)
 		}
 		return req.ForceContentType("application/json")
 	})
 	if err != nil {
-		return nil, false, fmt.Errorf("GET audit rules: %w", redact(err))
+		return nil, fmt.Errorf("GET audit rules: %w", redact(err))
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch r.StatusCode() {
 	case http.StatusNotModified:
-		return append([]string(nil), c.rulesCache...), false, nil
+		return &AuditRulesResult{
+			Rules:          append([]string(nil), c.rulesCache...),
+			DesiredVersion: c.desiredVerCache,
+			Changed:        false,
+		}, nil
 	case http.StatusNotFound:
-		return nil, false, ErrNotFound
+		return nil, ErrNotFound
 	case http.StatusOK:
 	default:
-		return nil, false, fmt.Errorf("audit rules: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
+		return nil, fmt.Errorf("audit rules: status %d body %s", r.StatusCode(), scrub(truncate(r.Body(), 256)))
 	}
 	var payload struct {
-		Rules []string `json:"rules"`
-		Data  struct {
-			Rules []string `json:"rules"`
+		Rules          []string `json:"rules"`
+		DesiredVersion string   `json:"desired_version"`
+		Data           struct {
+			Rules          []string `json:"rules"`
+			DesiredVersion string   `json:"desired_version"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(r.Body(), &payload); err != nil {
-		return nil, false, fmt.Errorf("audit rules: decode: %w", err)
+		return nil, fmt.Errorf("audit rules: decode: %w", err)
 	}
 	raw := payload.Rules
 	if len(raw) == 0 && len(payload.Data.Rules) > 0 {
 		raw = payload.Data.Rules
+	}
+	desired := strings.TrimSpace(payload.DesiredVersion)
+	if desired == "" {
+		desired = strings.TrimSpace(payload.Data.DesiredVersion)
 	}
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]string, 0, len(raw))
@@ -451,7 +538,12 @@ func (c *Client) AuditRules(ctx context.Context, rulesPath string) ([]string, bo
 		c.rulesETag = et
 	}
 	c.rulesCache = out
-	return append([]string(nil), out...), changed, nil
+	c.desiredVerCache = desired
+	return &AuditRulesResult{
+		Rules:          append([]string(nil), out...),
+		DesiredVersion: desired,
+		Changed:        changed,
+	}, nil
 }
 
 func equalStringSlices(a, b []string) bool {

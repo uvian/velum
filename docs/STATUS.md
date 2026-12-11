@@ -1,7 +1,7 @@
 # 现状清单：已实现 / 未实现 / 怎么验
 
-> **当前正式版本：`v0.3.1`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.2.1`，内核基线 `XTLS/Xray-core v26.11.9`）。
-> 已通过全量单元测试（`-race`）、`govulncheck`、**30/30 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、主动域名拦截闭环、看板一键封禁 API 与后台一键入口同标签页内联注入），并在 Debian 12 实机完成 **10.35 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段路线见文末 **[§10](#10-v010--v031-生产化里程碑10-天实机长稳验证与演进路线)**；与原 `cedar2025/Xboard-Node` 的全面量化对比与替代评定见 [`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
+> **当前正式版本：`v0.4.0`**（节点端 `xboard-core` + 官方 Xboard 原生插件 `AccessAudit v1.3.0`，内核基线 `XTLS/Xray-core v26.11.9`）。
+> 已通过全量单元测试（`-race`）、`govulncheck`、**32/32 端到端真面板+真客户端联调**（含 `mihomo v1.19.34` REALITY 双向回归、V1 `node_type` 防撞号闭环、多节点集群视图、用户主域名归并画像、升级信号传播、`-keygen-pqc` 与 `-doctor`），并在 Debian 12 实机完成 **10.35 天零重启连续运行验证**。最新里程碑汇总、实机运行数据与下一阶段路线见文末 **[§10](#10-v010--v040-生产化里程碑10-天实机长稳验证与演进路线)**；与原 `cedar2025/Xboard-Node` 的全面量化对比与替代评定见 [`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)；版本变更记录见 [`CHANGELOG.md`](../CHANGELOG.md)。
 
 *(以下 §1–§9 保留早期从零构建、契约核对与安全复核的完整历史证据记录。)*
 
@@ -465,7 +465,7 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 
 ---
 
-## 10. `v0.1.0` ~ `v0.3.1` 生产化里程碑、10 天实机长稳验证与演进路线（2026-11-29 ~ 2026-12-10）
+## 10. `v0.1.0` ~ `v0.4.0` 生产化里程碑、10 天实机长稳验证与演进路线（2026-11-29 ~ 2026-12-10）
 
 ### 10.1 架构定型与已交付版本
 
@@ -477,13 +477,14 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | **`v0.2.2`** | #7 | 完成 P0 `go-resty` 重试日志 token/machine_id 脱敏；P1 `AccessAudit v1.1.2` 看板凭据回退与 Firefox 容器同标签页兼容；P1 单用户并发连接数上限 `gate.max_conns_per_user`（`SIGHUP` 热调 + 48 协程/8 路并发限速精度压测）；P2 节点侧零额外云 SDK 依赖的 ACME 自动证书管理（`internal/certmgr`：HTTP-01 / DNS-01 Cloudflare & `httpreq` / 自签与自动续期热重载）。 |
 | **`v0.3.0`** | #8 | **后量子（PQC）纵深防御全面闭环**：REALITY `dest` 探活增加 `X25519MLKEM768` 曲线检测与证书链 DER 体量校验（`>= 3500B` ML-DSA-65 护栏）；修复 VLESS PQ `decryption` 前缀语法；接入非 REALITY TLS 服务端 ECH（兼容官方 `tls_settings.ech` 对象、独立字段与 `@file` PEM）；`AccessAudit v1.2.0` 支持按客户端 UA 精准注入 `pqv` / `VLESS Encryption`。**安全与运行时加固**：`usergate.KickUser/KickNode` 实现用户删除/封禁/到期/换 UUID 即时踢断存量连接；新增节点级并发上限 `gate.max_conns_per_node` 与本地 API 可选 Bearer Token（`api.token`）；升级 Grafana 看板模板与全部 GitHub Actions 至 **Node 24 原生版本**。**看板运营闭环与 UI 升级**：异常行为预警横幅、看板一键封禁与规则管理弹窗（`/admin/block-rules`）、快速分流标签、筛选芯片、一键复制、骨架屏、吸顶表头与快捷键。完成与原 `cedar2025/Xboard-Node` 的全面量化对比评定（[`docs/EVALUATION-VS-XBOARD-NODE.md`](EVALUATION-VS-XBOARD-NODE.md)）。 |
 | **`v0.3.1`** | #9 | **跨协议防撞号与同机多端口多实例部署**：针对旧版迁移面板 `code` 与新节点 `id` 撞号痛点，新增 `node.node_type`（`XBOARD_NODE_TYPE`）自动切换官方 V1 UniProxy 接口按协议精确拉取与分拆上报（零改面板库/源码），同步升级 `AccessAudit v1.2.1` 按 `(node_id, node_type)` 精确归属审计日志；内置 `xboard-core -probe` 命令并在 `scripts/install.sh` 写入配置前实时拉取协议/安全模式/端口/SNI/用户数供交互核对与协议重选；支持同机按 `--name` 或交互向导部署多个不同端口独立实例（隔离 systemd 单元、YAML、审计日志、证书目录与顺延 `8091+` 监控端口，多实例联动 `--upgrade`/`--rollback`/`--uninstall`）；默认 `warning` 日志下启动/重载输出单行协议端口摘要。 |
+| **`v0.4.0`** | #10 | **多机规模化运维、用户可视化画像、无感升级闭环与安全内核强跟踪**：新增 `xboard-core -doctor` + `install.sh --status` 全链路体检（协议/REALITY PQC/时钟偏移/BBR/内存/重启/健康检查）、`xboard-core -keygen-pqc`（X25519 + ML-DSA-65 + VLESS ML-KEM-768 一键生成）、特权分离无感升级守卫（`xboard-core-updater.path` + SHA256 + `-smoke` + 10s 自动回滚）、`install.sh` 官方稳定版 `sing-box` 按需自动安装与 [`deploy/prometheus-alerts.yml`](../deploy/prometheus-alerts.yml)；`AccessAudit v1.3.0` 借鉴 `routehelm` 高密度 Bento 卡片新增 **多节点集群状态视图**、**用户访问环形/柱状可视化画像（支持主域名归并）**、跨节点异常聚合、Telegram + SSRF 安全多平台 Webhook（企微/飞书/Discord/Bark/通用）与 **版本与一键升级中心**（SHA256+ZipSlip 防护一键升级插件 + 全集群下发节点无感升级）；新增 [`scripts/audit-xray-upgrade.sh`](../scripts/audit-xray-upgrade.sh) 与每日 72h 稳定期观察 + `govulncheck` 门禁 + Xboard 契约漂移监控；E2E 回归扩展至 **32 项**（含 `11g` V1 `node_type` 防撞号与 `11h` v0.4.0 全新 API/CLI 闭环）。 |
 
 ### 10.2 自动化质量门禁现状
 
-- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 5 协议/PQ `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过（主仓 112 个 Go 测试 + vendored `usergate` 9 个测试，含 48 协程高并发、8 路并发限速精度、删用户即时踢断、TLS 1.3 PQC 探活、VLESS PQ / ECH 构建与 Bearer 鉴权测试）。
-- **漏洞扫描**：CI 与 Release 均强制运行 `govulncheck ./cmd/... ./internal/...`（**0 条可达漏洞**）。
-- **PHP / 前端 / 监控校验**：CI 自动执行全目录 `php -l`、`config.json` 与 `grafana-dashboard.json` 校验，以及 `dashboard.blade.php` JS 语法与零内联事件处理（防 XSS）检查；全部工作流已升级至 Node 24 原生 Action。
-- **Linux 端到端真面板联调（`e2e.yml`）**：**30/30 断言通过**，覆盖原版零改 `cedar2025/Xboard` + `xboard-core` + `xray` + `mihomo v1.19.34` 双向 REALITY 回归、SIGHUP 热切换、ClashMeta 插件注入、分用户访问审计入库标红、主动拦截闭环（`11d`）、后台一键入口同标签页注入 + `anomaly_alerts`（`11e`）以及 **看板一键封禁 API CRUD 与 v0.3.0 PQC/安全 Prometheus 指标（`11f`）**。
+- **单元测试 & 竞态检测**：`bash scripts/verify.sh`（`gofmt` + `go vet` + `go test -race ./...` + 5 协议/PQ `-smoke` + vendored `usergate`/`dispatcher` 单测 + 补丁幂等）全部通过（覆盖 48 协程高并发、8 路并发限速精度、删用户即时踢断、TLS 1.3 PQC 探活、VLESS PQ / ECH 构建、V1 `node_type`、`-probe`、`-doctor`、`-keygen-pqc` 与无感升级触发器安全校验）。
+- **漏洞扫描**：Go 基线 `1.27.5` + 最新安全依赖（`pion/dtls v3.1.16` / `x/net v0.65.0` / `x/crypto v0.61.0`），CI 与内核跟进流水线均对最终编译二进制强制运行 `govulncheck -mode=binary ./bin/xboard-core`（**0 条已知漏洞**）。
+- **PHP / 前端 / 脚本 / 监控校验**：CI 自动执行全目录 `php -l`、`config.json` / `grafana-dashboard.json` / `prometheus-alerts.yml` 校验、`bash -n` 脚本语法校验以及 `dashboard.blade.php` JS 语法与零内联事件处理（防 XSS）检查；全部工作流使用 Node 24 原生 Action。
+- **Linux 端到端真面板联调（`e2e.yml`）**：**32/32 断言通过**，覆盖原版零改 `cedar2025/Xboard` + `xboard-core` + `xray` + `mihomo v1.19.34` 双向 REALITY 回归、SIGHUP 热切换、ClashMeta 插件注入、分用户访问审计入库标红、主动拦截闭环（`11d`）、后台一键入口同标签页注入（`11e`）、一键封禁 API + v0.3.0 指标（`11f`）、**V1 `node_type` 跨协议防撞号闭环（`11g`）** 以及 **v0.4.0 集群视图 / 用户主域名归并画像 / 升级信号传播 / `-keygen-pqc` / `-doctor`（`11h`）**。
 
 ### 10.3 实机 10 天连续运行验证（Debian 12 · VLESS+REALITY+Vision）
 
@@ -497,15 +498,17 @@ xray 在日志里只打前半段）—— 服务端主动丢弃，不是我们�
 | REALITY `dest` 探活 | `xboard_core_reality_dest_ok=1`，RTT `49–121 ms` | 伪装目标 TLS 1.3 + `h2` 健康 |
 | 审计与日志 | `xboard_core_audit_dropped_total=0`，`journald` 无访问日志刷屏 | 面板 MariaDB + 节点本地 JSONL 双层持久化正常 |
 
-### 10.4 `v0.2.2` ~ `v0.3.0` 已闭环事项
+### 10.4 `v0.2.2` ~ `v0.4.0` 已闭环事项
 
 - `v0.2.2`：P0 `go-resty` 重试日志脱敏、P1 `AccessAudit v1.1.2` Firefox 凭据回退、P1 `gate.max_conns_per_user` + 高并发压测、P2 零云 SDK 依赖的 `internal/certmgr` ACME HTTP-01/DNS-01 自动证书管理。
 - `v0.3.0`：PQC 纵深防御（REALITY `dest` PQC+证书体量探活、VLESS PQ 语法修复、服务端 ECH、`AccessAudit v1.2.0` UA 感知 PQC 订阅注入）、删用户即时踢断存量连接（`usergate.KickUser/KickNode`）、`gate.max_conns_per_node`、`api.token` Bearer 鉴权、看板异常预警 + 一键封禁闭环 + UI 全面优化、Grafana 面板扩展、GitHub Actions 全量升级 Node 24 及原 `Xboard-Node` 量化评估报告。
+- `v0.3.1`：`node.node_type` V1 UniProxy 跨协议防撞号、`xboard-core -probe` 安装前实时面板协议确认、同机多端口多实例隔离部署与 `AccessAudit v1.2.1` 节点归属修正。
+- `v0.4.0`：多实例统一状态体检（`--status` / `-doctor`）、`-keygen-pqc` 后量子密钥套装生成、特权分离无感升级（`xboard-core-updater.path` + 看板一键插件/节点升级中心）、`sing-box` 按需自动安装、`prometheus-alerts.yml`、多节点集群视图 + 用户环形/柱状可视化画像（主域名归并）+ 多平台 Webhook 告警 + 跨节点异常聚合、每日安全门禁内核跟踪流水线与 32/32 E2E 回归守卫。
 
-### 10.5 下一阶段演进方向（`v0.4.0+`）
+### 10.5 后续持续演进方向（`v0.5.0+`）
 
-1. **上游持续追更**：依托每周 `upstream-watch.yml` 自动跟踪 `XTLS/Xray-core` 与 `cedar2025/Xboard` 新发布，并在客户端生态普及 `ML-DSA-65` 与 `ECH` 后进一步完善可视化引导。
-2. **高吞吐基准与集群可观测性**：补充实机 `iperf3` 多核高吞吐基准档案（BBR + Vision + XHTTP 对比），按需增加 Prometheus Alertmanager 规则模板与多节点异常聚合策略。
-3. **非 Xray 协议评估**：若后续大规模使用 `Hysteria2 / TUIC / AnyTLS` 且强依赖节点端设备数/限速闸门，再评估按需为 `sing-box` 侧引入独立限流能力（当前继续保持零膨胀、Xray 极致稳健架构）。
+1. **上游持续安全跟进**：依托每日 `upstream-watch.yml`（72h 稳定期 + 敏感集成面评估 + `govulncheck` + 32 项 E2E）平滑跟进 `XTLS/Xray-core` 与 `cedar2025/Xboard` 新发布。
+2. **高吞吐基准档案**：结合多台生产节点补充实机 `iperf3` 多核高吞吐与低延迟基准档案（BBR + Vision + XHTTP 对比）。
+3. **非 Xray 协议按需扩展**：继续坚持零依赖膨胀红线（`sing-box` 子进程隔离），若后续在 Hysteria2 / TUIC 上强依赖节点侧限流再按需独立评估。
 
 

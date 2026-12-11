@@ -22,9 +22,13 @@ REPO="${XBOARD_CORE_REPO:-uvian/xboard-core}"
 REPO_LOWER="$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
 BIN_DST="/usr/local/bin/xboard-core"
 BIN_BAK="/usr/local/bin/xboard-core.bak"
+UPDATER_BIN="/usr/local/sbin/xboard-core-updater"
+UPDATER_SVC="/etc/systemd/system/xboard-core-updater.service"
+UPDATER_PATH="/etc/systemd/system/xboard-core-updater.path"
 CFG_DIR="/etc/xboard-core"
 LOG_DIR="/var/log/xboard-core"
 STATE_DIR="/var/lib/xboard-core"
+UPGRADE_TRIGGER="${STATE_DIR}/upgrade.want"
 IMAGE="${XBOARD_CORE_IMAGE:-ghcr.io/${REPO_LOWER}:latest}"
 
 ACTION="install"
@@ -40,6 +44,8 @@ NODE_TYPE=""
 MACHINE_ID=""
 API_LISTEN=""
 SINGBOX_ENABLED=""
+INSTALL_SINGBOX=0
+AUTO_UPGRADE=""
 LEGACY_X25519=""
 AUDIT_ENABLED=""
 LOG_LEVEL="warning"
@@ -81,7 +87,7 @@ C_RESET=$'\033[0m'
 info() { printf '%s==> %s%s\n' "$C_BOLD" "$*" "$C_RESET"; }
 ok()   { printf '%s✓ %s%s\n' "$C_GREEN" "$*" "$C_RESET"; }
 warn() { printf '%s! %s%s\n' "$C_YELLOW" "$*" "$C_RESET"; }
-die()  { printf '%s✗ %s%s\n' "$C_RED" "$*" "$C_RESET" >&2; exit 1; }
+die()  { printf '%s✗ %s%s%s\n' "$C_RED" "$*" "" "$C_RESET" >&2; exit 1; }
 
 cleanup() {
   [[ -n "${TMP_DL_DIR:-}" && -d "${TMP_DL_DIR:-}" ]] && rm -rf "$TMP_DL_DIR" || true
@@ -94,8 +100,12 @@ usage() {
 
 操作模式:
   (默认)                         交互式引导安装（实时探测面板协议确认，支持同机多实例）
-  --upgrade                      升级程序/容器镜像并重启全部实例（保留配置，自动备份 .bak）
+  --status                       多实例统一状态总览 + 调用 xboard-core -doctor 全链路体检
+  --upgrade                      升级程序/容器镜像（带 -smoke 预检与失败自动回滚）并重启全部实例
   --rollback                     回滚 systemd 二进制到 ${BIN_BAK} 并重启全部实例
+  --enable-auto-upgrade          开启面板 AccessAudit 看板一键无感升级守卫（特权分离 systemd path）
+  --disable-auto-upgrade         关闭面板一键无感升级守卫
+  --install-singbox              仅下载安装最新稳定版官方 sing-box 到 /usr/local/bin/sing-box（子进程隔离）
   --uninstall                    停止并卸载服务（配合 --name 仅卸载单个实例）
 
 安装选项:
@@ -111,6 +121,7 @@ usage() {
   --machine-id <id>              多节点机器模式时的 Machine ID（默认 1）
   --api-listen <ip:port>         本地监控/健康检查监听地址（默认 127.0.0.1:8090，多实例自动顺延）
   --singbox true|false           是否启用 sing-box 子进程内核（hysteria/tuic/anytls 会自动开启）
+  --auto-upgrade true|false      是否启用面板看板一键无感升级守卫（默认询问；含 SHA256+smoke+自动回滚）
   --legacy-x25519 true|false     REALITY 过渡兼容开关（默认 false）
   --audit true|false             分用户访问审计与面板上报（默认 true）
   --log-level <level>            日志级别（debug/info/warning/error，默认 warning）
@@ -127,9 +138,13 @@ need_arg() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --status) ACTION="status"; shift ;;
     --upgrade) ACTION="upgrade"; shift ;;
     --rollback) ACTION="rollback"; shift ;;
     --uninstall) ACTION="uninstall"; shift ;;
+    --enable-auto-upgrade) ACTION="enable-auto-upgrade"; shift ;;
+    --disable-auto-upgrade) ACTION="disable-auto-upgrade"; shift ;;
+    --install-singbox) ACTION="install-singbox"; shift ;;
     --mode) need_arg "$@"; MODE="$2"; shift 2 ;;
     --name) need_arg "$@"; INSTANCE_NAME="$2"; INSTANCE_EXPLICIT=1; shift 2 ;;
     --version) need_arg "$@"; VERSION="$2"; shift 2 ;;
@@ -141,6 +156,7 @@ while [[ $# -gt 0 ]]; do
     --machine-id) need_arg "$@"; MACHINE_ID="$2"; shift 2 ;;
     --api-listen) need_arg "$@"; API_LISTEN="$2"; shift 2 ;;
     --singbox) need_arg "$@"; SINGBOX_ENABLED="$2"; shift 2 ;;
+    --auto-upgrade) need_arg "$@"; AUTO_UPGRADE="$2"; shift 2 ;;
     --legacy-x25519) need_arg "$@"; LEGACY_X25519="$2"; shift 2 ;;
     --audit) need_arg "$@"; AUDIT_ENABLED="$2"; shift 2 ;;
     --log-level) need_arg "$@"; LOG_LEVEL="$2"; shift 2 ;;
@@ -298,6 +314,7 @@ list_systemd_services() {
   for f in /etc/systemd/system/xboard-core.service /etc/systemd/system/xboard-core-*.service; do
     [[ -f "$f" ]] || continue
     base="$(basename "$f" .service)"
+    [[ "$base" == "xboard-core-updater" ]] && continue
     printf '%s\n' "$base"
   done
 }
@@ -684,8 +701,10 @@ do_uninstall() {
     local remaining
     remaining="$(list_systemd_services | wc -l | tr -d ' ')"
     if [[ "$remaining" == "0" ]]; then
-      rm -f "$BIN_DST" "$BIN_BAK"
-      ok "已无剩余 systemd 实例，已清理二进制 ${BIN_DST}"
+      systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+      rm -f "$UPDATER_PATH" "$UPDATER_SVC" "$UPDATER_BIN" "$UPGRADE_TRIGGER" "$BIN_DST" "$BIN_BAK"
+      systemctl daemon-reload 2>/dev/null || true
+      ok "已无剩余 systemd 实例，已清理二进制与自动升级守卫"
     fi
     return 0
   fi
@@ -723,9 +742,10 @@ do_uninstall() {
     rm -f "/etc/systemd/system/${u}.service"
   done
   if [[ ${#units[@]} -gt 0 ]]; then
-    rm -f "$BIN_DST" "$BIN_BAK"
+    systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+    rm -f "$UPDATER_PATH" "$UPDATER_SVC" "$UPDATER_BIN" "$UPGRADE_TRIGGER" "$BIN_DST" "$BIN_BAK"
     systemctl daemon-reload
-    ok "已移除全部 systemd 服务与二进制（配置文件保留在 ${CFG_DIR}/）"
+    ok "已移除全部 systemd 服务、升级守卫与二进制（配置文件保留在 ${CFG_DIR}/）"
   fi
   for d in "${ddirs[@]}"; do
     if command -v docker >/dev/null 2>&1; then
@@ -734,6 +754,276 @@ do_uninstall() {
       ok "已停止 Docker 实例（配置保留在 ${d}/.env）"
     fi
   done
+}
+
+install_singbox_binary() {
+  local arch tag ver tarball url
+  arch="$(detect_arch)"
+  command -v curl >/dev/null || die "缺少 curl"
+  command -v tar >/dev/null || die "缺少 tar"
+  [[ -n "${TMP_DL_DIR:-}" && -d "${TMP_DL_DIR:-}" ]] || TMP_DL_DIR="$(mktemp -d)"
+
+  info "正在查询最新稳定版官方 SagerNet/sing-box..."
+  tag="$(curl -fsSL --retry 2 --connect-timeout 15 "https://api.github.com/repos/SagerNet/sing-box/releases/latest" \
+    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "未能获取到合法的 sing-box 稳定版本号（got=${tag:-empty}）"
+  ver="${tag#v}"
+  tarball="sing-box-${ver}-linux-${arch}.tar.gz"
+  url="https://github.com/SagerNet/sing-box/releases/download/${tag}/${tarball}"
+
+  info "正在下载官方 sing-box ${tag} (${arch})..."
+  curl -fSL --retry 3 --connect-timeout 15 -o "${TMP_DL_DIR}/${tarball}" "$url" \
+    || die "下载 sing-box 失败：${url}"
+  tar -xzf "${TMP_DL_DIR}/${tarball}" -C "${TMP_DL_DIR}"
+  local bin_src="${TMP_DL_DIR}/sing-box-${ver}-linux-${arch}/sing-box"
+  [[ -x "$bin_src" ]] || die "解压包中未找到 sing-box 可执行文件"
+  "$bin_src" version >/dev/null || die "sing-box 自检失败，拒绝安装"
+  install -m 0755 "$bin_src" /usr/local/bin/sing-box
+  ok "官方 sing-box ${tag} 已安装至 /usr/local/bin/sing-box（子进程隔离，不影响 xboard-core 主二进制安全边界）"
+}
+
+install_updater_units() {
+  install -d -m 0750 -o xboard-core -g xboard-core "$STATE_DIR"
+  cat > "$UPDATER_BIN" <<UPDATER
+#!/usr/bin/env bash
+# xboard-core 特权分离无感升级执行器（仅接受严格 vX.Y.Z 稳定版，强制 SHA256 + -smoke 预检 + 10 秒 /healthz 失败自动回滚）
+set -euo pipefail
+
+REPO="${REPO}"
+BIN_DST="${BIN_DST}"
+BIN_BAK="${BIN_BAK}"
+TRIGGER_FILE="${UPGRADE_TRIGGER}"
+
+[[ -f "\$TRIGGER_FILE" ]] || exit 0
+TARGET_VER="\$(tr -d '[:space:]' < "\$TRIGGER_FILE" || true)"
+rm -f "\$TRIGGER_FILE"
+
+if [[ ! "\$TARGET_VER" =~ ^v[0-9]+\.[0-9]+\.[0-9]+\$ ]]; then
+  echo "xboard-core-updater: rejected invalid target version: \${TARGET_VER}" >&2
+  exit 0
+fi
+
+CUR_VER=""
+if [[ -x "\$BIN_DST" ]]; then
+  CUR_VER="\$("\$BIN_DST" -version 2>/dev/null | tr -d '[:space:]' || true)"
+  [[ "\$CUR_VER" == v* ]] || CUR_VER="v\${CUR_VER}"
+fi
+if [[ "\$CUR_VER" == "\$TARGET_VER" ]]; then
+  echo "xboard-core-updater: already at \${TARGET_VER}"
+  exit 0
+fi
+
+case "\$(uname -m)" in
+  x86_64|amd64) ARCH="amd64" ;;
+  aarch64|arm64) ARCH="arm64" ;;
+  *) echo "xboard-core-updater: unsupported arch \$(uname -m)" >&2; exit 1 ;;
+esac
+
+TMP_DIR="\$(mktemp -d)"
+trap 'rm -rf "\$TMP_DIR"' EXIT
+BIN_NAME="xboard-core-linux-\${ARCH}"
+BASE_URL="https://github.com/\${REPO}/releases/download/\${TARGET_VER}"
+
+echo "xboard-core-updater: downloading \${BIN_NAME} (\${TARGET_VER})..."
+curl -fSL --retry 3 --connect-timeout 15 -o "\${TMP_DIR}/\${BIN_NAME}" "\${BASE_URL}/\${BIN_NAME}"
+curl -fsSL --retry 2 --connect-timeout 10 -o "\${TMP_DIR}/SHA256SUMS.txt" "\${BASE_URL}/SHA256SUMS.txt"
+
+EXPECTED="\$(awk -v f="\$BIN_NAME" '\$2 == f || \$2 == "*"f {print \$1; exit}' "\${TMP_DIR}/SHA256SUMS.txt")"
+[[ -n "\$EXPECTED" ]] || { echo "xboard-core-updater: checksum missing for \${BIN_NAME}" >&2; exit 1; }
+ACTUAL="\$(sha256sum "\${TMP_DIR}/\${BIN_NAME}" | awk '{print \$1}')"
+[[ "\$ACTUAL" == "\$EXPECTED" ]] || { echo "xboard-core-updater: SHA256 mismatch!" >&2; exit 1; }
+
+chmod 0755 "\${TMP_DIR}/\${BIN_NAME}"
+"\${TMP_DIR}/\${BIN_NAME}" -version >/dev/null
+"\${TMP_DIR}/\${BIN_NAME}" -smoke >/dev/null
+
+[[ -x "\$BIN_DST" ]] && cp -a "\$BIN_DST" "\$BIN_BAK"
+install -m 0755 "\${TMP_DIR}/\${BIN_NAME}" "\${BIN_DST}.new"
+mv -f "\${BIN_DST}.new" "\$BIN_DST"
+
+mapfile -t UNITS < <(for f in /etc/systemd/system/xboard-core.service /etc/systemd/system/xboard-core-*.service; do
+  [[ -f "\$f" ]] || continue
+  b="\$(basename "\$f" .service)"
+  [[ "\$b" == "xboard-core-updater" ]] && continue
+  printf '%s\n' "\$b"
+done)
+
+for u in "\${UNITS[@]}"; do
+  systemctl restart "\$u" || true
+done
+
+FAILED=0
+for _ in \$(seq 1 5); do
+  sleep 2
+  FAILED=0
+  for u in "\${UNITS[@]}"; do
+    if ! systemctl is-active --quiet "\$u"; then
+      FAILED=1
+      break
+    fi
+    cfg="/etc/xboard-core/config.yaml"
+    [[ "\$u" != "xboard-core" ]] && cfg="/etc/xboard-core/\${u#xboard-core-}.yaml"
+    listen="\$(awk '/^[[:space:]]*listen:[[:space:]]*/ {gsub(/["'\''[:space:]]/, "", \$2); print \$2; exit}' "\$cfg" 2>/dev/null || true)"
+    if [[ -n "\$listen" ]] && command -v curl >/dev/null 2>&1; then
+      if ! curl -fsS --max-time 2 "http://\${listen}/healthz" >/dev/null 2>&1; then
+        FAILED=1
+        break
+      fi
+    fi
+  done
+  [[ "\$FAILED" -eq 0 ]] && break
+done
+
+if [[ "\$FAILED" -ne 0 ]]; then
+  echo "xboard-core-updater: health check failed after upgrade to \${TARGET_VER}; rolling back to \${BIN_BAK}!" >&2
+  if [[ -x "\$BIN_BAK" ]]; then
+    cp -a "\$BIN_BAK" "\$BIN_DST"
+    for u in "\${UNITS[@]}"; do
+      systemctl restart "\$u" || true
+    done
+  fi
+  exit 1
+fi
+echo "xboard-core-updater: upgraded all instances (\${UNITS[*]}) to \${TARGET_VER} successfully."
+UPDATER
+  chmod 0750 "$UPDATER_BIN"
+  chown root:root "$UPDATER_BIN"
+
+  cat > "$UPDATER_SVC" <<USVC
+[Unit]
+Description=xboard-core privilege-separated seamless upgrader
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=${UPDATER_BIN}
+TimeoutStartSec=180s
+USVC
+  chmod 0644 "$UPDATER_SVC"
+
+  cat > "$UPDATER_PATH" <<UPATH
+[Unit]
+Description=Watch xboard-core panel-requested upgrade trigger
+
+[Path]
+PathExists=${UPGRADE_TRIGGER}
+Unit=xboard-core-updater.service
+
+[Install]
+WantedBy=multi-user.target
+UPATH
+  chmod 0644 "$UPDATER_PATH"
+  systemctl daemon-reload
+  systemctl enable --now xboard-core-updater.path
+}
+
+toggle_auto_upgrade() {
+  local want="$1" # true | false
+  local -a cfgs=()
+  for f in "${CFG_DIR}"/*.yaml; do
+    [[ -f "$f" ]] && cfgs+=("$f")
+  done
+  if [[ "$want" == "true" ]]; then
+    if ! id -u xboard-core >/dev/null 2>&1; then
+      die "未检测到 xboard-core 安装，请先安装服务"
+    fi
+    install_updater_units
+    for f in "${cfgs[@]}"; do
+      if grep -Eq '^upgrade:' "$f"; then
+        sed -i -E '/^upgrade:/,/^[^[:space:]]/ s/^([[:space:]]*enabled:[[:space:]]*)(true|false)/\1true/' "$f"
+      else
+        printf '\nupgrade:\n  enabled: true\n  trigger_file: %s\n' "$UPGRADE_TRIGGER" >> "$f"
+      fi
+    done
+    local u ufile need_reload=0
+    while IFS= read -r u; do
+      [[ -n "$u" ]] || continue
+      ufile="/etc/systemd/system/${u}.service"
+      if [[ -f "$ufile" ]] && ! grep -Fq "$STATE_DIR" "$ufile"; then
+        if grep -Eq '^ReadWritePaths=' "$ufile"; then
+          sed -i -E "s|^(ReadWritePaths=.*)$|\1 ${STATE_DIR}|" "$ufile"
+        else
+          sed -i -E "/^ProtectSystem=/a StateDirectory=xboard-core\nReadWritePaths=${STATE_DIR}" "$ufile"
+        fi
+        need_reload=1
+      fi
+    done < <(list_systemd_services)
+    [[ "$need_reload" -eq 1 ]] && systemctl daemon-reload
+    while IFS= read -r u; do
+      [[ -n "$u" ]] && systemctl restart "$u" || true
+    done < <(list_systemd_services)
+    ok "已开启面板 AccessAudit 一键无感升级守卫（xboard-core-updater.path 已启用，全部实例已重载）"
+  else
+    systemctl disable --now xboard-core-updater.path 2>/dev/null || true
+    rm -f "$UPDATER_PATH" "$UPDATER_SVC" "$UPDATER_BIN" "$UPGRADE_TRIGGER"
+    systemctl daemon-reload 2>/dev/null || true
+    for f in "${cfgs[@]}"; do
+      if grep -Eq '^upgrade:' "$f"; then
+        sed -i -E '/^upgrade:/,/^[^[:space:]]/ s/^([[:space:]]*enabled:[[:space:]]*)(true|false)/\1false/' "$f"
+      fi
+    done
+    local u
+    while IFS= read -r u; do
+      [[ -n "$u" ]] && systemctl restart "$u" || true
+    done < <(list_systemd_services)
+    ok "已关闭面板一键无感升级守卫"
+  fi
+}
+
+do_status() {
+  info "xboard-core 多实例状态总览"
+  local bin_ver="未安装"
+  [[ -x "$BIN_DST" ]] && bin_ver="$("$BIN_DST" -version 2>/dev/null || echo unknown)"
+  local updater_st="disabled"
+  systemctl is-active --quiet xboard-core-updater.path 2>/dev/null && updater_st="armed"
+  printf '  二进制版本 : %s (%s)\n' "$bin_ver" "$BIN_DST"
+  printf '  无感升级守卫: %s\n' "$updater_st"
+  printf '  sing-box   : %s\n\n' "$(command -v sing-box 2>/dev/null || echo '未安装')"
+
+  local -a units=() ddirs=()
+  mapfile -t units < <(list_systemd_services)
+  mapfile -t ddirs < <(list_docker_dirs)
+
+  if [[ ${#units[@]} -gt 0 ]]; then
+    printf '%-24s %-10s %-10s %-8s %-18s %-8s\n' "SERVICE" "STATE" "MEMORY" "RESTARTS" "API_LISTEN" "HEALTHZ"
+    printf '%-24s %-10s %-10s %-8s %-18s %-8s\n' "------------------------" "----------" "----------" "--------" "------------------" "--------"
+    local u st mem_b mem_h rst cfg listen hz
+    for u in "${units[@]}"; do
+      st="$(systemctl is-active "$u" 2>/dev/null || true)"
+      mem_b="$(systemctl show "$u" -p MemoryCurrent --value 2>/dev/null || echo 0)"
+      if [[ "$mem_b" =~ ^[0-9]+$ && "$mem_b" -gt 0 ]]; then
+        mem_h="$((mem_b / 1048576))MiB"
+      else
+        mem_h="-"
+      fi
+      rst="$(systemctl show "$u" -p NRestarts --value 2>/dev/null || echo 0)"
+      cfg="${CFG_DIR}/config.yaml"
+      [[ "$u" != "xboard-core" ]] && cfg="${CFG_DIR}/${u#xboard-core-}.yaml"
+      listen="$(awk '/^[[:space:]]*listen:[[:space:]]*/ {gsub(/["'\''[:space:]]/, "", $2); print $2; exit}' "$cfg" 2>/dev/null || echo '-')"
+      hz="fail"
+      if [[ "$listen" != "-" ]] && command -v curl >/dev/null 2>&1 && curl -fsS --max-time 2 "http://${listen}/healthz" >/dev/null 2>&1; then
+        hz="ok"
+      fi
+      printf '%-24s %-10s %-10s %-8s %-18s %-8s\n' "$u" "$st" "$mem_h" "$rst" "$listen" "$hz"
+    done
+    echo
+  fi
+
+  if [[ ${#ddirs[@]} -gt 0 ]] && command -v docker >/dev/null 2>&1; then
+    info "Docker Compose 实例："
+    local d
+    for d in "${ddirs[@]}"; do
+      printf '  %s: ' "$d"
+      (cd "$d" && docker compose ps --format '{{.Name}} ({{.Status}})' 2>/dev/null | tr '\n' ' ') || true
+      echo
+    done
+    echo
+  fi
+
+  if [[ -x "$BIN_DST" ]]; then
+    "$BIN_DST" -doctor -all -dir "$CFG_DIR" || true
+  fi
 }
 
 do_upgrade() {
@@ -758,8 +1048,12 @@ do_upgrade() {
     return 0
   fi
 
-  [[ -x "$BIN_DST" ]] && { info "备份现有二进制 -> ${BIN_BAK}"; cp -a "$BIN_DST" "$BIN_BAK"; }
   stage_binary
+  info "执行新版本升级前 -smoke 多协议自检..."
+  "$STAGED_BIN" -smoke >/dev/null || die "新版本 -smoke 预检未通过，已中止升级（现网不受影响）"
+  ok "新版本 -smoke 预检通过 ($("$STAGED_BIN" -version 2>/dev/null || echo unknown))"
+
+  [[ -x "$BIN_DST" ]] && { info "备份现有二进制 -> ${BIN_BAK}"; cp -a "$BIN_DST" "$BIN_BAK"; }
   install -m 0755 "$STAGED_BIN" "${BIN_DST}.new"
   mv -f "${BIN_DST}.new" "$BIN_DST"
 
@@ -784,6 +1078,14 @@ do_upgrade() {
       failed=1
     fi
   done
+  if [[ "$failed" -ne 0 && -x "$BIN_BAK" ]]; then
+    warn "检测到升级后异常，正在自动回滚至 ${BIN_BAK}..."
+    cp -a "$BIN_BAK" "$BIN_DST"
+    for u in "${units[@]}"; do
+      systemctl restart "$u" || true
+    done
+    die "升级验证失败，已自动回滚到上一版本"
+  fi
   if [[ ${#ddirs[@]} -gt 0 ]] && command -v docker >/dev/null 2>&1; then
     local d
     for d in "${ddirs[@]}"; do
@@ -843,6 +1145,10 @@ audit:
 
 cert:
   dir: ${CERT_DIR}
+
+upgrade:
+  enabled: ${AUTO_UPGRADE}
+  trigger_file: ${UPGRADE_TRIGGER}
 YAML
   else
     cat > "$CFG_PATH" <<YAML
@@ -883,6 +1189,10 @@ audit:
 
 cert:
   dir: ${CERT_DIR}
+
+upgrade:
+  enabled: ${AUTO_UPGRADE}
+  trigger_file: ${UPGRADE_TRIGGER}
 YAML
   fi
   # root 持有配置，xboard-core 仅组可读（0640），防止被攻破进程自改配置
@@ -908,6 +1218,9 @@ install_systemd() {
 
   write_yaml_config
   write_systemd_unit
+  if [[ "$AUTO_UPGRADE" == "true" ]]; then
+    install_updater_units
+  fi
   systemctl daemon-reload
   systemctl enable "$SVC_NAME"
   systemctl restart "$SVC_NAME"
@@ -922,15 +1235,14 @@ install_systemd() {
     cat <<EOF
 
 常用运维命令（实例：${SVC_NAME}）：
-  查看状态：  sudo systemctl status ${SVC_NAME}
-  实时日志：  sudo journalctl -u ${SVC_NAME} -f
-  探测核验：  sudo xboard-core -probe -c ${CFG_PATH}
-  修改配置：  sudo nano ${CFG_PATH}
-  不断流热切：sudo systemctl reload ${SVC_NAME}
-  查看指标：  curl -s http://${API_LISTEN}/metrics | grep xboard_core_
-  近期审计：  curl -s http://${API_LISTEN}/audit/recent
-  同机加节点：再次运行本安装脚本（选择“新增独立节点实例”）即可部署第二个不同端口节点
-  一键回滚：  curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo bash -s -- --rollback
+  全机总览体检：sudo bash <(curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh) --status
+  直接体检：    sudo xboard-core -doctor -all
+  生成 PQC 密钥：sudo xboard-core -keygen-pqc
+  实时日志：    sudo journalctl -u ${SVC_NAME} -f
+  修改配置：    sudo nano ${CFG_PATH}
+  不断流热切：  sudo systemctl reload ${SVC_NAME}
+  同机加节点：  再次运行本安装脚本（选择“新增独立节点实例”）即可部署第二个不同端口节点
+  一键回滚：    curl -fsSL https://raw.githubusercontent.com/${REPO}/main/scripts/install.sh | sudo bash -s -- --rollback
 EOF
   else
     warn "服务 ${SVC_NAME} 未能保持运行，最近日志如下："
@@ -1021,9 +1333,13 @@ EOF
 }
 
 case "$ACTION" in
+  status) do_status; exit 0 ;;
   rollback) do_rollback; exit 0 ;;
   uninstall) do_uninstall; exit 0 ;;
   upgrade) do_upgrade; exit 0 ;;
+  enable-auto-upgrade) toggle_auto_upgrade "true"; exit 0 ;;
+  disable-auto-upgrade) toggle_auto_upgrade "false"; exit 0 ;;
+  install-singbox) install_singbox_binary; exit 0 ;;
 esac
 
 info "xboard-core 引导式安装向导（Xray-core v26.11.9 · 适配官方原版 Xboard）"
@@ -1118,15 +1434,21 @@ probe_and_confirm
 if [[ -z "$SINGBOX_ENABLED" ]]; then
   if [[ "$PROBED_NEEDS_SINGBOX" == "true" ]]; then
     SINGBOX_ENABLED="true"
-    if [[ "$MODE" == "systemd" ]] && ! command -v sing-box >/dev/null 2>&1; then
-      warn "当前协议 (${PROBED_PROTOCOL}) 需要 sing-box 子进程，已自动开启 kernel.singbox: true。"
-      warn "系统暂未检测到 sing-box 可执行文件，请安装 sing-box 到 /usr/local/bin/sing-box 后执行 systemctl restart ${SVC_NAME}。"
-    fi
   else
     SINGBOX_ENABLED="false"
   fi
 else
   SINGBOX_ENABLED="$(normalize_bool "$SINGBOX_ENABLED")"
+fi
+
+if [[ "$SINGBOX_ENABLED" == "true" && "$MODE" == "systemd" ]] && ! command -v sing-box >/dev/null 2>&1; then
+  warn "当前协议 (${PROBED_PROTOCOL:-hysteria/tuic/anytls}) 需要外部 sing-box 子进程，系统暂未检测到 sing-box。"
+  dl_sb="$(prompt_yn "   是否现在自动下载安装最新稳定版官方 SagerNet/sing-box 到 /usr/local/bin/sing-box？" "y")"
+  if [[ "$dl_sb" == "true" ]]; then
+    install_singbox_binary
+  else
+    warn "已跳过安装 sing-box，请稍后执行 --install-singbox 或手动安装后重启 ${SVC_NAME}。"
+  fi
 fi
 
 if [[ -z "$LEGACY_X25519" ]]; then
@@ -1145,13 +1467,23 @@ else
   AUDIT_ENABLED="$(normalize_bool "$AUDIT_ENABLED")"
 fi
 
+if [[ -z "$AUTO_UPGRADE" ]]; then
+  if [[ "$MODE" == "systemd" ]]; then
+    AUTO_UPGRADE="$(prompt_yn "6) 是否开启面板 AccessAudit 看板一键无感升级守卫（特权分离 + SHA256 + -smoke 预检 + 失败自动回滚）？" "y")"
+  else
+    AUTO_UPGRADE="false"
+  fi
+else
+  AUTO_UPGRADE="$(normalize_bool "$AUTO_UPGRADE")"
+fi
+
 case "$LOG_LEVEL" in
   debug|info|warning|error) ;;
   *) die "--log-level 仅支持 debug / info / warning / error" ;;
 esac
 
 echo
-info "配置摘要：instance=${INSTANCE_NAME} mode=${MODE} api_host=${API_HOST} node_id=${NODE_ID}${NODE_TYPE:+ node_type=${NODE_TYPE}} api_listen=${API_LISTEN} singbox=${SINGBOX_ENABLED} legacy_x25519=${LEGACY_X25519} audit=${AUDIT_ENABLED}"
+info "配置摘要：instance=${INSTANCE_NAME} mode=${MODE} api_host=${API_HOST} node_id=${NODE_ID}${NODE_TYPE:+ node_type=${NODE_TYPE}} api_listen=${API_LISTEN} singbox=${SINGBOX_ENABLED} auto_upgrade=${AUTO_UPGRADE} legacy_x25519=${LEGACY_X25519} audit=${AUDIT_ENABLED}"
 
 if [[ "$MODE" == "docker" ]]; then
   install_docker

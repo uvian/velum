@@ -255,3 +255,31 @@ kernel:
 		t.Fatalf("unexpected env override: node=%+v kernel=%+v", c2.Node, c2.Kernel)
 	}
 }
+
+func TestUpgradeConfig(t *testing.T) {
+	p := write(t, `
+node:
+  api_host: https://panel.example.com
+  node_id: 1
+  api_key: secret
+upgrade:
+  enabled: true
+  trigger_file: /tmp/test-upgrade.want
+`)
+	c, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !c.Upgrade.Enabled || c.Upgrade.TriggerFile != "/tmp/test-upgrade.want" {
+		t.Fatalf("unexpected upgrade conf: %+v", c.Upgrade)
+	}
+	t.Setenv("XBOARD_AUTO_UPGRADE", "false")
+	t.Setenv("XBOARD_UPGRADE_TRIGGER_FILE", "/var/lib/xboard-core/custom.want")
+	c2, err := Load(p)
+	if err != nil {
+		t.Fatalf("Load env: %v", err)
+	}
+	if c2.Upgrade.Enabled || c2.Upgrade.TriggerFile != "/var/lib/xboard-core/custom.want" {
+		t.Fatalf("unexpected upgrade env override: %+v", c2.Upgrade)
+	}
+}

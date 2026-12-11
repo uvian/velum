@@ -157,3 +157,60 @@ func TestNormalizeNodeType(t *testing.T) {
 		}
 	}
 }
+
+func TestClientMetaHeadersAndDesiredVersion(t *testing.T) {
+	var (
+		gotVer   string
+		gotKern  string
+		gotProto string
+		gotCap   string
+		calls    int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		gotVer = r.Header.Get("X-Xboard-Core-Version")
+		gotKern = r.Header.Get("X-Xboard-Core-Kernel")
+		gotProto = r.Header.Get("X-Xboard-Core-Protocol")
+		gotCap = r.Header.Get("X-Xboard-Core-Upgrade-Cap")
+		w.Header().Set("Date", time.Now().UTC().Format(http.TimeFormat))
+		if r.Header.Get("If-None-Match") == `"r1"` {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", `"r1"`)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"rules":["domain:ads.test"],"desired_version":"v0.4.1"}`))
+	}))
+	defer srv.Close()
+
+	cli := New(srv.URL, 5, "tok", 5*time.Second)
+	cli.SetMeta(ClientMeta{
+		Version:    "v0.4.0",
+		Kernel:     "xray/v26.11.9",
+		Protocol:   "vless/reality/443",
+		UpgradeCap: "enabled",
+	})
+
+	res, err := cli.AuditRulesWithMeta(context.Background(), "")
+	if err != nil {
+		t.Fatalf("AuditRulesWithMeta: %v", err)
+	}
+	if !res.Changed || len(res.Rules) != 1 || res.DesiredVersion != "v0.4.1" {
+		t.Fatalf("unexpected result: %+v", res)
+	}
+	if gotVer != "v0.4.0" || gotKern != "xray/v26.11.9" || gotProto != "vless/reality/443" || gotCap != "enabled" {
+		t.Fatalf("missing meta headers: ver=%q kern=%q proto=%q cap=%q", gotVer, gotKern, gotProto, gotCap)
+	}
+	if cli.LastServerDate().IsZero() {
+		t.Fatal("expected LastServerDate to be recorded from Date header")
+	}
+
+	// Second call hits 304 and preserves cached rules + desired_version
+	res2, err := cli.AuditRulesWithMeta(context.Background(), "")
+	if err != nil {
+		t.Fatalf("AuditRulesWithMeta 304: %v", err)
+	}
+	if res2.Changed || len(res2.Rules) != 1 || res2.DesiredVersion != "v0.4.1" {
+		t.Fatalf("unexpected 304 result: %+v", res2)
+	}
+}
