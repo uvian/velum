@@ -12,6 +12,16 @@
 
 ---
 
+## [v0.6.1] - 2026-12-13
+
+### Fixed — Go 控制流与停机并发细节修复
+- **修复 `xray.Node.Reload` 在 `EADDRINUSE` 重试退避期间未及时跳出外层循环**（[`internal/kernel/xray/node.go`](internal/kernel/xray/node.go)、[`internal/kernel/xray/reload_test.go`](internal/kernel/xray/reload_test.go)）：
+  - 为重试循环补充 `retryLoop:` 标签并在 `ctx.Done()` 时执行 `break retryLoop`（同时在 `attempt == 0` 入口检查 `ctx.Err()` 并改用可释放的 `time.NewTimer`），确保取消信号到来时不再额外尝试 `core.New`/`startInstance`，而是立即按原有逻辑安全回滚旧配置。
+- **修复 `singbox.Node.Close()` 在 `watchProcess` 重拉阻塞时可能等待最多 10 秒的问题**（[`internal/kernel/singbox/node.go`](internal/kernel/singbox/node.go)、[`internal/kernel/singbox/node_test.go`](internal/kernel/singbox/node_test.go)）：
+  - 使用独立小锁 `lifeMu` 管理 `lifeCtx`/`lifeCancel`，使 `Close()` 在获取 `n.mu` 之前即可立即取消 `lifeCtx`，实时打断 `watchProcess` / `flushDebouncedRestart` 持锁期间的 `waitFor` 阻塞，保证 `Close()` 与 `Healthy()` 毫秒级返回且 `-race` 全绿。
+
+---
+
 ## [v0.6.0] - 2026-12-13
 
 ### Fixed & Improved (Backend) — Xray 同端口平滑重载、sing-box 生产可用性与 Gate 分片高并发优化

@@ -156,14 +156,20 @@ func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig, users []panel
 
 	var retryErr error
 	var started *core.Instance
+retryLoop:
 	for attempt := 0; attempt < 5; attempt++ {
 		if attempt > 0 {
+			timer := time.NewTimer(time.Duration(attempt) * 40 * time.Millisecond)
 			select {
 			case <-ctx.Done():
+				timer.Stop()
 				retryErr = ctx.Err()
-				break
-			case <-time.After(time.Duration(attempt) * 40 * time.Millisecond):
+				break retryLoop
+			case <-timer.C:
 			}
+		} else if err := ctx.Err(); err != nil {
+			retryErr = err
+			break retryLoop
 		}
 		nextInst, err := core.New(cfg)
 		if err != nil {

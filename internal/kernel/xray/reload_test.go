@@ -286,6 +286,64 @@ func TestReloadAddrInUseFallbackAndRollback(t *testing.T) {
 			t.Fatalf("traffic lost during rollback: want [123 456], got %v", got[1])
 		}
 	})
+
+	t.Run("cancel-during-retry-exits-immediately-and-rolls-back", func(t *testing.T) {
+		port := freeTCPPort(t)
+		u1 := panel.UserInfo{ID: 1, UUID: "11111111-1111-1111-1111-111111111111"}
+		nodeCfg := &panel.NodeConfig{
+			Tag:        "node-reload-cancel",
+			Protocol:   "vless",
+			ServerPort: port,
+			Network:    "tcp",
+			TLS:        panel.SecurityNone,
+		}
+
+		g := gate.New()
+		defer g.Close()
+		n := NewNode(g)
+		if err := n.Start(context.Background(), nodeCfg, []panel.UserInfo{u1}); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer n.Close()
+
+		reloadCtx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		// 第 1 次并存 Start 返回 EADDRINUSE；关闭旧实例后第 2 次（attempt=0）取消 ctx 并返回 EADDRINUSE；
+		// attempt=1 进入退避 select 时必须立刻 break retryLoop，不再尝试新配置，而是直接进入第 3 次旧配置回滚。
+		var attempts atomic.Int32
+		n.startHook = func(inst *core.Instance) error {
+			switch attempts.Add(1) {
+			case 1:
+				return syscall.EADDRINUSE
+			case 2:
+				cancel()
+				return syscall.EADDRINUSE
+			case 3:
+				return inst.Start()
+			default:
+				return syscall.EADDRINUSE
+			}
+		}
+
+		nextCfg := *nodeCfg
+		nextCfg.AuditBlockRules = []string{"domain:cancel.example"}
+		err := n.Reload(reloadCtx, &nextCfg, []panel.UserInfo{u1})
+		if err == nil || !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "rolled back") {
+			t.Fatalf("expected wrapped context.Canceled rollback error, got %v", err)
+		}
+		if got := attempts.Load(); got != 3 {
+			t.Fatalf("expected exactly 3 start attempts (initial + attempt0 + rollback), got %d", got)
+		}
+		if !n.Healthy() {
+			t.Fatal("expected Healthy()=true after rollback on canceled reload")
+		}
+		conn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+		if err != nil {
+			t.Fatalf("dial after rollback: %v", err)
+		}
+		_ = conn.Close()
+	})
 }
 
 func TestTrafficPreservedOnUserDeleteAndUUIDRotate(t *testing.T) {

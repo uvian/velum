@@ -602,6 +602,78 @@ func TestV2RayAPIStatsGRPCAndPreRestartHarvest(t *testing.T) {
 	}
 }
 
+func TestCloseInterruptsWatchProcessRetryImmediately(t *testing.T) {
+	fp := &fakeProcess{}
+	oldNew, oldWait, oldProbe := newProcess, waitFor, probeV2RayAPI
+	defer func() { newProcess, waitFor, probeV2RayAPI = oldNew, oldWait, oldProbe }()
+
+	var waitCalls atomic.Int32
+	inRetryWait := make(chan struct{})
+	var signalOnce sync.Once
+
+	newProcess = func(string, []string, string, int64) process { return fp }
+	probeV2RayAPI = func(string) bool { return false }
+	waitFor = func(ctx context.Context, _ string, _ string, _ int, _ string, _ process, _ time.Duration) error {
+		if waitCalls.Add(1) == 1 {
+			return nil
+		}
+		// 模拟 watchProcess 重拉期间在持锁状态下的长时间 waitFor 阻塞（最多 10s）。
+		signalOnce.Do(func() { close(inRetryWait) })
+		timer := time.NewTimer(10 * time.Second)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return context.DeadlineExceeded
+		}
+	}
+
+	g := gate.New()
+	defer g.Close()
+	n := New(g, Options{
+		Binary:         "sing-box",
+		WorkDir:        t.TempDir(),
+		Debounce:       -1,
+		RestartBackoff: 10 * time.Millisecond,
+	})
+
+	if err := n.Start(context.Background(), certNode("hysteria2"), us()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// 触发子进程崩溃，等待 watchProcess 拿到 n.mu 并阻塞在 waitFor 中。
+	fp.crash(errors.New("simulated crash"))
+	select {
+	case <-inRetryWait:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for watchProcess to enter retry waitFor")
+	}
+
+	// 并发调用 Healthy() 与 Close()：Close 必须先取消 lifeCtx 立刻打断 waitFor，二者均应在毫秒级返回。
+	start := time.Now()
+	healthyDone := make(chan bool, 1)
+	go func() {
+		healthyDone <- n.Healthy()
+	}()
+	if err := n.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	<-healthyDone
+	elapsed := time.Since(start)
+	if elapsed > 500*time.Millisecond {
+		t.Fatalf("Close/Healthy blocked during watchProcess retry: took %v (expected < 500ms)", elapsed)
+	}
+	if n.Healthy() {
+		t.Fatal("expected Healthy()=false after Close")
+	}
+	// 确认不再出现后续重试拉起。
+	time.Sleep(50 * time.Millisecond)
+	if calls := waitCalls.Load(); calls != 2 {
+		t.Fatalf("expected exactly 2 waitFor calls (initial + interrupted retry), got %d", calls)
+	}
+}
+
 func TestSupported(t *testing.T) {
 	n := New(gate.New(), Options{})
 	for _, p := range []string{"anytls", "tuic", "hysteria2", "Hysteria", " hy2 "} {

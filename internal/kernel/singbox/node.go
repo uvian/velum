@@ -62,16 +62,18 @@ type Node struct {
 	opts Options
 	gate *gate.Gate
 
-	mu         sync.Mutex
-	tag        string
-	node       *panel.NodeConfig
-	users      []panel.UserInfo
-	proc       process
-	cfgPath    string
-	logPath    string
-	statsAddr  string
-	gen        int
-	closed     bool
+	mu        sync.Mutex
+	tag       string
+	node      *panel.NodeConfig
+	users     []panel.UserInfo
+	proc      process
+	cfgPath   string
+	logPath   string
+	statsAddr string
+	gen       int
+	closed    bool
+
+	lifeMu     sync.Mutex
 	lifeCtx    context.Context
 	lifeCancel context.CancelFunc
 
@@ -143,9 +145,28 @@ func normalize(p string) string {
 }
 
 func (n *Node) ensureLifeLocked() {
-	if n.lifeCtx == nil || n.closed {
+	n.lifeMu.Lock()
+	if n.lifeCtx == nil || n.closed || n.lifeCtx.Err() != nil {
 		n.lifeCtx, n.lifeCancel = context.WithCancel(context.Background())
-		n.closed = false
+	}
+	n.lifeMu.Unlock()
+	n.closed = false
+}
+
+func (n *Node) getLifeCtx() context.Context {
+	n.lifeMu.Lock()
+	ctx := n.lifeCtx
+	n.lifeMu.Unlock()
+	return ctx
+}
+
+func (n *Node) cancelLife() {
+	n.lifeMu.Lock()
+	cancel := n.lifeCancel
+	n.lifeCancel = nil
+	n.lifeMu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -251,7 +272,7 @@ func (n *Node) startLocked(ctx context.Context, node *panel.NodeConfig, users []
 	}
 	n.proc = proc
 	n.statsAddr = statsAddr
-	lifeCtx := n.lifeCtx
+	lifeCtx := n.getLifeCtx()
 	slog.Info("singbox started", "tag", tag, "protocol", node.Protocol, "port", node.ServerPort,
 		"users", len(users), "config", cfgPath, "gen", gen, "v2ray_api", statsAddr != "")
 
@@ -304,7 +325,7 @@ func (n *Node) watchProcess(lifeCtx context.Context, proc process, done <-chan s
 		}
 
 		n.mu.Lock()
-		if n.closed || n.gen != gen || n.node == nil {
+		if n.closed || n.gen != gen || n.node == nil || lifeCtx.Err() != nil {
 			n.mu.Unlock()
 			return
 		}
@@ -314,6 +335,9 @@ func (n *Node) watchProcess(lifeCtx context.Context, proc process, done <-chan s
 		n.mu.Unlock()
 		if err == nil {
 			slog.Info("singbox recovered after unexpected exit", "tag", tag)
+			return
+		}
+		if lifeCtx.Err() != nil {
 			return
 		}
 		slog.Warn("singbox auto-restart failed; retrying", "tag", tag, "next_in", curBackoff.String(), "err", err)
@@ -383,8 +407,12 @@ func (n *Node) flushDebouncedRestart(seq uint64) {
 		return
 	}
 	n.debounceTimer = nil
+	lifeCtx := n.getLifeCtx()
+	if lifeCtx == nil || lifeCtx.Err() != nil {
+		return
+	}
 	slog.Info("singbox restarting for coalesced user changes", "tag", n.tag, "total", len(n.users))
-	if err := n.startLocked(n.lifeCtx, n.node, n.users); err != nil {
+	if err := n.startLocked(lifeCtx, n.node, n.users); err != nil {
 		slog.Error("singbox debounced restart failed", "tag", n.tag, "err", err)
 	}
 }
@@ -437,12 +465,14 @@ func (n *Node) harvestStatsBestEffort(addr string) {
 }
 
 func (n *Node) Close() error {
+	// 先于获取 n.mu 取消 lifeCtx，立刻打断 watchProcess / flushDebouncedRestart 中可能正持有 n.mu 阻塞在 waitFor 的重试流程。
+	n.cancelLife()
+
 	n.mu.Lock()
 	n.closed = true
 	n.cancelDebounceLocked()
-	if n.lifeCancel != nil {
-		n.lifeCancel()
-	}
+	// 再次取消以防 Close 获取 n.mu 前有并发 Start/Reload 重建了 lifeCtx。
+	n.cancelLife()
 	proc := n.proc
 	statsAddr := n.statsAddr
 	tag := n.tag
