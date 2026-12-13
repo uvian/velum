@@ -5,13 +5,8 @@
 融合现代协议与内核直连架构（内核基线锁 **Xray-core v26.11.9**）与生产级运维层（WS 实时推送 / 机器模式 / ACME 自动证书 / 按需 `sing-box` 子进程隔离 / 后量子纵深防御 / 零侵入访问审计）。
 
 > 文档：
-> [CHANGELOG.md](CHANGELOG.md)（版本变更记录）·
-> [docs/EVALUATION-VS-XBOARD-NODE.md](docs/EVALUATION-VS-XBOARD-NODE.md)（稳定性/安全评估与原 Xboard-Node 量化对比）·
 > [docs/PRODUCTION-ROLLOUT.md](docs/PRODUCTION-ROLLOUT.md)（生产部署 / 三步灰度 / 持续升级手册）·
 > [panel-plugin/AccessAudit/README.md](panel-plugin/AccessAudit/README.md)（Xboard 原生审计与 PQC/REALITY 插件）·
-> [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)（架构与决策记录）·
-> [docs/CONTRACT.md](docs/CONTRACT.md)（与面板的逐字段契约，含证据行号）·
-> [docs/STATUS.md](docs/STATUS.md)（已实现 / 10 天实机验证 / 路线图）·
 > [SECURITY.md](SECURITY.md)（威胁模型 / 安全默认值 / 攻击面与防护 / 部署清单）
 
 
