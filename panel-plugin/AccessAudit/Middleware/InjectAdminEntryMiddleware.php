@@ -89,8 +89,11 @@ class InjectAdminEntryMiddleware
   const DASH_URL = '/plugin/access-audit/dashboard';
   const NAV_ATTR = 'data-access-audit-nav';
   const CARD_ATTR = 'data-access-audit-card-btn';
+  const NEW_TAB_TITLE = '在新标签页打开访问审计看板';
   const SHIELD_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>';
   const SHIELD_SM_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>';
+  const EXT_LINK_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.65;flex-shrink:0;"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
+  const EXT_LINK_SM_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="opacity:0.75;flex-shrink:0;"><path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>';
 
   let mutating = false;
   let scheduled = false;
@@ -105,21 +108,24 @@ class InjectAdminEntryMiddleware
         link = document.createElement('a');
         link.id = 'xboard-access-audit-nav-entry';
         link.setAttribute(NAV_ATTR, '1');
-        // 默认同标签页跳转（兼容 Firefox 容器扩展复用同容器 localStorage；仍支持 Ctrl/中键新开标签页）
         link.href = DASH_URL;
+        link.target = '_blank';
+        link.rel = 'noopener';
         nav.appendChild(link);
       }
       const wantMode = collapsed ? 'collapsed' : 'expanded';
       if (link.getAttribute('data-mode') === wantMode) continue;
       link.setAttribute('data-mode', wantMode);
+      link.target = '_blank';
+      link.rel = 'noopener';
       if (collapsed) {
         link.className = 'inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring hover:bg-accent hover:text-accent-foreground h-9 w-9 mx-auto';
-        link.title = '访问审计看板';
+        link.title = NEW_TAB_TITLE;
         link.innerHTML = SHIELD_SVG;
       } else {
         link.className = 'inline-flex items-center whitespace-nowrap text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring hover:bg-accent hover:text-accent-foreground h-12 justify-start text-wrap rounded-none px-6 w-full';
-        link.title = '打开用户访问审计看板（按 Ctrl 或中键可在新标签页打开）';
-        link.innerHTML = '<div class="mr-2">' + SHIELD_SVG + '</div><span>访问审计看板</span>';
+        link.title = NEW_TAB_TITLE;
+        link.innerHTML = '<div class="mr-2">' + SHIELD_SVG + '</div><span>访问审计看板</span><span class="ml-auto pl-2 inline-flex items-center">' + EXT_LINK_SVG + '</span>';
       }
     }
   }
@@ -150,11 +156,12 @@ class InjectAdminEntryMiddleware
 
       const btn = document.createElement('a');
       btn.setAttribute(CARD_ATTR, '1');
-      // 同标签页跳转，避免 Firefox 容器扩展下 target=_blank 落入空白容器丢失 XBOARD_ACCESS_TOKEN
       btn.href = DASH_URL;
-      btn.title = '打开用户访问审计看板（按 Ctrl 或中键可在新标签页打开）';
+      btn.target = '_blank';
+      btn.rel = 'noopener';
+      btn.title = NEW_TAB_TITLE;
       btn.className = 'inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring bg-primary text-primary-foreground shadow hover:bg-primary/90 h-7 px-2.5 text-xs';
-      btn.innerHTML = SHIELD_SM_SVG + '<span>审计看板</span>';
+      btn.innerHTML = SHIELD_SM_SVG + '<span>审计看板</span>' + EXT_LINK_SM_SVG;
       actions.insertBefore(btn, actions.firstChild);
     }
   }

@@ -48,6 +48,7 @@ jobs:
       - name: lint AccessAudit PHP plugin, Dashboard JS, Shell scripts & Monitoring templates
         run: |
           find panel-plugin/AccessAudit -name '*.php' -print0 | xargs -0 -n1 php -l
+          php scripts/test-access-audit.php
           python3 -m json.tool panel-plugin/AccessAudit/config.json >/dev/null
           python3 -m json.tool deploy/grafana-dashboard.json >/dev/null
           bash -n scripts/install.sh scripts/bump-xray.sh scripts/audit-xray-upgrade.sh scripts/e2e/linux-e2e.sh

@@ -190,22 +190,64 @@ class AlertDispatcher
     }
 
     /**
-     * 严格校验 Webhook URL 防止 SSRF（仅允许公网 http/https，拦截回环、私网、链路本地与云元数据 IP）。
+     * 严格校验 Webhook URL 防止 SSRF（仅允许公网 http/https，拦截回环、私网、CGNAT/IMDS、链路本地与 IPv4 映射 IPv6）。
      */
     public static function isSafeWebhookUrl(string $url): bool
     {
+        return self::resolveSafeWebhookTarget($url) !== null;
+    }
+
+    /**
+     * 解析并校验 Webhook 目标，返回供底层 cURL 固定解析使用的安全公网 IP 列表（防 DNS Rebinding TOCTOU）。
+     *
+     * @param callable(string): array<int, string>|null $dnsResolver 可注入解析器（单测用）
+     * @return array{url:string, scheme:string, host:string, port:int, ips:array<int, string>, is_ip:bool}|null
+     */
+    public static function resolveSafeWebhookTarget(string $url, ?callable $dnsResolver = null): ?array
+    {
         $parts = parse_url($url);
         if (!is_array($parts)) {
-            return false;
+            return null;
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
-        $host = strtolower(trim((string) ($parts['host'] ?? ''), '[]'));
-        if (!in_array($scheme, ['http', 'https'], true) || $host === '' || $host === 'localhost' || str_ends_with($host, '.local') || str_ends_with($host, '.internal')) {
-            return false;
+        if (!in_array($scheme, ['http', 'https'], true)) {
+            return null;
         }
+        // 拒绝 URL 内嵌 user:pass（常见 SSRF 解析差异绕过向量）
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            return null;
+        }
+
+        $rawHost = trim((string) ($parts['host'] ?? ''), '[]');
+        $host = rtrim(strtolower($rawHost), '.');
+        if (
+            $host === ''
+            || $host === 'localhost'
+            || str_ends_with($host, '.localhost')
+            || str_ends_with($host, '.local')
+            || str_ends_with($host, '.internal')
+        ) {
+            return null;
+        }
+
+        $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
+        if ($port <= 0 || $port > 65535) {
+            return null;
+        }
+
+        $isIp = filter_var($host, FILTER_VALIDATE_IP) !== false;
         $ips = [];
-        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+        if ($isIp) {
             $ips[] = $host;
+        } elseif ($dnsResolver !== null) {
+            $resolved = $dnsResolver($host);
+            if (is_array($resolved)) {
+                foreach ($resolved as $ip) {
+                    if (is_string($ip) && $ip !== '') {
+                        $ips[] = $ip;
+                    }
+                }
+            }
         } else {
             $records = @dns_get_record($host, DNS_A | DNS_AAAA);
             if (is_array($records)) {
@@ -224,15 +266,168 @@ class AlertDispatcher
                 }
             }
         }
+
+        $ips = array_values(array_unique($ips));
         if (empty($ips)) {
-            return false;
+            return null;
         }
+
+        $v4 = [];
+        $v6 = [];
         foreach ($ips as $ip) {
-            if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
-                return false;
+            if (!self::isPublicIp($ip)) {
+                return null;
+            }
+            if (str_contains($ip, ':')) {
+                $v6[] = $ip;
+            } else {
+                $v4[] = $ip;
             }
         }
-        return true;
+
+        return [
+            'url' => $url,
+            'scheme' => $scheme,
+            'host' => $host,
+            'port' => $port,
+            'ips' => array_merge($v4, $v6),
+            'is_ip' => $isIp,
+        ];
+    }
+
+    /**
+     * 判定 IP 是否属于可安全外连的公网单播地址。
+     * 显式补齐 PHP filter_var 漏放的 CGNAT / 阿里云 IMDS（100.64.0.0/10）及 IPv4-mapped IPv6（::ffff:0:0/96）。
+     */
+    public static function isPublicIp(string $ip): bool
+    {
+        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        $bin = @inet_pton($ip);
+        if (!is_string($bin)) {
+            return false;
+        }
+
+        if (strlen($bin) === 16) {
+            // 还原 IPv4-mapped IPv6（::ffff:a.b.c.d），按 IPv4 规则严格复检
+            if (substr($bin, 0, 12) === "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff") {
+                $mappedV4 = @inet_ntop(substr($bin, 12, 4));
+                return is_string($mappedV4) && self::isPublicIp($mappedV4);
+            }
+            // 拦截 IPv4-compatible（::/96）、NAT64（64:ff9b::/96, 64:ff9b:1::/48）、discard（100::/64）、
+            // Teredo（2001::/32）、doc（2001:db8::/32）、6to4（2002::/16）、ULA（fc00::/7）、link-local（fe80::/10）、multicast（ff00::/8）
+            $blockedV6 = [
+                ['::', 96],
+                ['64:ff9b::', 96],
+                ['64:ff9b:1::', 48],
+                ['100::', 64],
+                ['2001::', 32],
+                ['2001:db8::', 32],
+                ['2002::', 16],
+                ['fc00::', 7],
+                ['fe80::', 10],
+                ['ff00::', 8],
+            ];
+            foreach ($blockedV6 as [$net, $bits]) {
+                if (self::ipInCidr($bin, $net, $bits)) {
+                    return false;
+                }
+            }
+            return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+
+        if (strlen($bin) === 4) {
+            $blockedV4 = [
+                ['0.0.0.0', 8],
+                ['10.0.0.0', 8],
+                ['100.64.0.0', 10], // CGNAT & Alibaba Cloud IMDS (100.100.100.200)
+                ['127.0.0.0', 8],
+                ['169.254.0.0', 16], // Link-local & AWS/GCP/Azure IMDS
+                ['172.16.0.0', 12],
+                ['192.0.0.0', 24],
+                ['192.0.2.0', 24],
+                ['192.168.0.0', 16],
+                ['198.18.0.0', 15],
+                ['198.51.100.0', 24],
+                ['203.0.113.0', 24],
+                ['224.0.0.0', 4],
+                ['240.0.0.0', 4],
+            ];
+            foreach ($blockedV4 as [$net, $bits]) {
+                if (self::ipInCidr($bin, $net, $bits)) {
+                    return false;
+                }
+            }
+            return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+
+        return false;
+    }
+
+    private static function ipInCidr(string $ipBin, string $net, int $bits): bool
+    {
+        $netBin = @inet_pton($net);
+        if (!is_string($netBin) || strlen($netBin) !== strlen($ipBin)) {
+            return false;
+        }
+        $fullBytes = intdiv($bits, 8);
+        $remBits = $bits % 8;
+        if ($fullBytes > 0 && substr($ipBin, 0, $fullBytes) !== substr($netBin, 0, $fullBytes)) {
+            return false;
+        }
+        if ($remBits === 0) {
+            return true;
+        }
+        $mask = (0xFF << (8 - $remBits)) & 0xFF;
+        return (ord($ipBin[$fullBytes]) & $mask) === (ord($netBin[$fullBytes]) & $mask);
+    }
+
+    /**
+     * 构造禁重定向 + 固定已校验公网 IP（CURLOPT_RESOLVE）的 Guzzle/cURL 请求选项，
+     * 保留原始 Host 与 TLS SNI/证书域名校验，同时阻断 30x 重定向与 DNS Rebinding。
+     *
+     * @param array{url:string, scheme:string, host:string, port:int, ips:array<int, string>, is_ip:bool} $target
+     * @return array<string, mixed>
+     */
+    public static function buildSafeHttpOptions(array $target): array
+    {
+        $curlOpts = [];
+        if (defined('CURLOPT_FOLLOWLOCATION')) {
+            $curlOpts[CURLOPT_FOLLOWLOCATION] = false;
+        }
+        if (defined('CURLOPT_MAXREDIRS')) {
+            $curlOpts[CURLOPT_MAXREDIRS] = 0;
+        }
+        if (defined('CURLOPT_PROTOCOLS') && defined('CURLPROTO_HTTP') && defined('CURLPROTO_HTTPS')) {
+            $curlOpts[CURLOPT_PROTOCOLS] = CURLPROTO_HTTP | CURLPROTO_HTTPS;
+        }
+        if (defined('CURLOPT_REDIR_PROTOCOLS')) {
+            $curlOpts[CURLOPT_REDIR_PROTOCOLS] = 0;
+        }
+
+        if (empty($target['is_ip'])) {
+            if (!defined('CURLOPT_RESOLVE')) {
+                throw new \RuntimeException('PHP cURL extension with CURLOPT_RESOLVE is required for SSRF-safe webhook delivery');
+            }
+            $formatted = [];
+            foreach ($target['ips'] as $ip) {
+                $formatted[] = str_contains($ip, ':') ? '[' . $ip . ']' : $ip;
+            }
+            // libcurl >= 7.57 支持逗号分隔多 IP；旧版退化为固定首个已校验公网 IP。
+            $ver = function_exists('curl_version') ? (curl_version()['version'] ?? '') : '';
+            $pinValue = ($ver !== '' && version_compare($ver, '7.57.0', '>='))
+                ? implode(',', $formatted)
+                : $formatted[0];
+            $curlOpts[CURLOPT_RESOLVE] = [
+                $target['host'] . ':' . $target['port'] . ':' . $pinValue,
+            ];
+        }
+
+        return [
+            'allow_redirects' => false,
+            'curl' => $curlOpts,
+        ];
     }
 
     /**
@@ -240,6 +435,11 @@ class AlertDispatcher
      */
     private static function postWebhook(string $url, string $type, string $secret, array $ev): void
     {
+        $target = self::resolveSafeWebhookTarget($url);
+        if ($target === null) {
+            throw new \RuntimeException('Webhook 地址不合法或解析到非公网地址（已拒绝以防 SSRF）');
+        }
+
         $plainText = sprintf(
             "[%s]\n用户：%s (ID: %d)\n节点：#%d\n目标：%s:%d（命中 %d 次）\n规则：%s\n时间：%s",
             $ev['title'],
@@ -325,7 +525,15 @@ class AlertDispatcher
                 break;
         }
 
-        $resp = Http::timeout(5)->withHeaders($headers)->post($url, $body);
+        $resp = Http::timeout(5)
+            ->withoutRedirecting()
+            ->withOptions(self::buildSafeHttpOptions($target))
+            ->withHeaders($headers)
+            ->post($url, $body);
+
+        if ($resp->status() >= 300 && $resp->status() < 400) {
+            throw new \RuntimeException('Webhook 返回 HTTP ' . $resp->status() . ' 重定向，已拦截以防 SSRF');
+        }
         if (!$resp->successful()) {
             throw new \RuntimeException('HTTP ' . $resp->status() . ': ' . substr((string) $resp->body(), 0, 160));
         }

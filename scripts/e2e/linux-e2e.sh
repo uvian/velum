@@ -703,12 +703,13 @@ if [ -n "${RPRIV:-}" ] && [ -n "${RDEST:-}" ]; then
   if echo "$ADMIN_HTML" | grep -q 'data-access-audit-entry="1"' \
      && echo "$ADMIN_HTML" | grep -q 'xboard-access-audit-nav-entry' \
      && echo "$ADMIN_HTML" | grep -q '/plugin/access-audit/dashboard' \
-     && ! echo "$ADMIN_HTML" | grep -q "target = '_blank'" \
+     && echo "$ADMIN_HTML" | grep -q "target = '_blank'" \
+     && echo "$ADMIN_HTML" | grep -q "rel = 'noopener'" \
      && echo "$STATS_JSON" | grep -q '"timeline"' \
      && echo "$STATS_JSON" | grep -q '"blocked_rows"' \
      && echo "$STATS_JSON" | grep -q '"anomaly_alerts"' \
      && echo "$STATS_JSON" | grep -q '"active_block_rules":1'; then
-    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，同标签页兼容 Firefox 容器）+ stats timeline/blocked_rows/anomaly_alerts 全部通过"
+    ok "11e Xboard 管理后台一键看板按钮内联注入（/$ADMIN_PATH，新标签页打开 + noopener）+ stats timeline/blocked_rows/anomaly_alerts 全部通过"
   else
     bad "11e 后台入口内联注入或 stats 接口异常：admin_path=$ADMIN_PATH stats=$(echo "$STATS_JSON" | head -c 220)"
   fi

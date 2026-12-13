@@ -12,6 +12,37 @@
 
 ---
 
+## [v0.6.0] - 2026-12-13
+
+### Fixed & Improved (Backend) — Xray 同端口平滑重载、sing-box 生产可用性与 Gate 分片高并发优化
+- **Xray 同端口零中断 `Reload()` 与零残留流量丢失**（[`internal/kernel/xray/node.go`](internal/kernel/xray/node.go)、[`internal/kernel/xray/traffic.go`](internal/kernel/xray/traffic.go)、[`cmd/velum/main.go`](cmd/velum/main.go)）：
+  - 在监听层引入 `SO_REUSEPORT`（Linux/Unix）支持同端口新实例先行启动、旧实例后行优雅关闭的蓝绿重载，彻底消除 ACME 续期证书、主动封禁规则更新、REALITY `shortIds` 变更时的 `address already in use` 冲突；配置非法时旧实例不受影响。
+  - 引入待上账流量池 `pendingTraffic`：在 `Reload()` 切换前及 `UpdateUsers()` 删除用户/更换 UUID 前自动排空旧计数器增量，彻底杜绝上报周期内的残留流量丢失；新增真实监听同端口重载与删用户/换 UUID 流量不丢失回归测试（[`internal/kernel/xray/reload_test.go`](internal/kernel/xray/reload_test.go)）。
+- **`sing-box` 子进程内核生产可用性全面补齐**（[`internal/kernel/singbox/`](internal/kernel/singbox/)）：
+  - 按协议区分就绪探活（TCP 协议拨号校验，纯 UDP/QUIC 协议 `tuic` / `hysteria2` 采用进程存活 + 短窗口稳定校验），避免误杀正常启动的 QUIC 子进程。
+  - 新增后台进程退出监听、状态实时同步（异常退出后 `Running()` 准确返回 `false` 供面板感知 `kernel_status=false`）与指数退避自动拉起；为 `UpdateUsers()` 增加防抖合并重启；限制 `tag.log` 单文件大小并采用尾部定长读取消除 `tail()` 内存风险。
+  - 集成轻量 `experimental.v2ray_api`（回环 gRPC stats）实现 `kernel.TrafficSampler`（[`internal/kernel/singbox/stats.go`](internal/kernel/singbox/stats.go)），补齐 `sing-box` 节点分用户流量回传面板能力。
+- **`Gate` 高并发热路径分片锁优化**（[`internal/gate/gate.go`](internal/gate/gate.go)、[`internal/gate/stress_test.go`](internal/gate/stress_test.go)）：
+  - 将全局单锁拆分为 64 分片用户表 + 原子在线/连接计数，在保持 LRU 驱逐、跨节点设备同步与令牌桶限速语义完全不变的前提下大幅降低多核热路径锁竞争，`-race` 全绿。
+- **容器最小权限与供应链安全加固**（[`Dockerfile`](Dockerfile)、[`docker-compose.yml`](docker-compose.yml)、[`.github/workflows/release.yml`](.github/workflows/release.yml)）：
+  - 运行时切换为非特权 `velum` 用户并授予 `cap_net_bind_service`，优化 builder 阶段 Go 缓存分层；在 Release 流水线中为二进制、插件包、校验和与 GHCR 镜像补充 SLSA 构建溯源签名（`actions/attest-build-provenance`）。
+
+### Security & Performance (`AccessAudit v1.5.0`) — SSRF 纵深防御与查询索引优化
+- **Webhook SSRF 纵深防护**（[`panel-plugin/AccessAudit/Services/AlertDispatcher.php`](panel-plugin/AccessAudit/Services/AlertDispatcher.php)）：
+  - 禁用 HTTP 30x 自动重定向（`allow_redirects=false` + `CURLOPT_FOLLOWLOCATION=false` + `CURLOPT_REDIR_PROTOCOLS=0`），通过 `CURLOPT_RESOLVE` 固定预先校验通过的公网 IP，彻底拦截 DNS Rebinding、双记录投毒、IPv4-mapped IPv6、CGNAT/云厂商 IMDS（`169.254.169.254` / `100.100.100.200`）与非 HTTP(S) 协议。
+- **复合索引迁移**：新增 [`2026_12_13_000001_add_action_time_index_to_v2_access_audit_logs_table.php`](panel-plugin/AccessAudit/database/migrations/2026_12_13_000001_add_action_time_index_to_v2_access_audit_logs_table.php) 加速按动作与时间窗口分页查询；在 CI 中纳入独立 PHP 单测 [`scripts/test-access-audit.php`](scripts/test-access-audit.php)。
+
+### Changed (`AccessAudit v1.5.0`) — 后台新标签页入口与 3-Tab 审计看板 UI/UX 重构
+- **后台入口改为新标签页打开**（[`InjectAdminEntryMiddleware.php`](panel-plugin/AccessAudit/Middleware/InjectAdminEntryMiddleware.php)）：侧边栏入口与插件卡片按钮统一添加 `target="_blank" rel="noopener"`、外链 SVG 图标与提示标题。
+- **3-Tab 顶层信息架构与交互重构**（[`dashboard.blade.php`](panel-plugin/AccessAudit/resources/views/dashboard.blade.php)）：
+  - 拆分「总览与趋势 / 用户画像 / 访问明细」三大顶层视图（支持键盘 `←/→` 与 `1/2/3` 快捷键），彻底消除 `scrollIntoView` 突兀跳转；异常预警收起状态持久化至 `localStorage`。
+  - **KPI 聚焦与显式下钻**：点击违规/拦截 KPI 卡停留在总览并聚焦趋势图对应系列；点击卡片右下角 `查看明细 →` 或从榜单/画像下钻时切换至目标 Tab 并展示上下文返回条（`← 返回总览` / `← 返回用户画像`）。
+  - **顶栏精简分层**：高危操作（清理历史）与低频项收入「更多 ⋯」，运维入口归入「运维管理 ▾」，「导出 CSV」移至访问明细工具栏右侧。
+  - **筛选双向同步与 URL 持久化**：修复 `resetFilters()` 与清除节点芯片时的节点状态失步；明细日志默认跟随顶部全局时间窗（`6h/24h/7d`）并支持自定义时间段切换；去重重复的动作下拉与违规勾选框；通过 `URLSearchParams` + `history.replaceState` 持久化当前 Tab、时间窗、节点、画像用户与日志筛选条件。
+  - **可搜索 Combobox 与统一确认弹窗**：将用户选择器升级为支持实时搜索与键盘导航的 Combobox，空状态直接展示「高危违规 / 高频活跃 Top 5」快捷芯片；替换升级中心两处原生 `window.confirm` 为统一自定义确认 Modal；明细时间列支持相对时间显示与完整时间戳悬停提示。
+
+---
+
 ## [v0.5.2] - 2026-12-11
 
 ### Fixed (P0 Hotfix) — 根治客户端开启 Mux/XUDP 导致的进程级 Panic 与优化 Linux 零拷贝计费
