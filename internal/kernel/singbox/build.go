@@ -8,6 +8,11 @@ import (
 	"github.com/uvian/velum/internal/panel"
 )
 
+// BuildOptions 控制可选的 sing-box 附加配置（例如仅在二进制支持 with_v2ray_api 时注入的统计端口）。
+type BuildOptions struct {
+	V2RayAPIListen string
+}
+
 // Build 把面板的节点配置翻译成 sing-box 的 config.json。
 //
 // 只做 inbound + 直连 outbound，不碰路由：节点是"哑"转发器，分流逻辑在面板侧下发，
@@ -19,6 +24,11 @@ import (
 //   - anytls：padding_scheme
 //   - 三种都必须有 TLS（sing-box 侧 tls.enabled=true），证书来自 cert_config 或 tls_settings
 func Build(node *panel.NodeConfig, users []panel.UserInfo) (map[string]any, error) {
+	return BuildWithOptions(node, users, BuildOptions{})
+}
+
+// BuildWithOptions 在 Build 基础上允许按需注入 experimental.v2ray_api 统计服务。
+func BuildWithOptions(node *panel.NodeConfig, users []panel.UserInfo, opts BuildOptions) (map[string]any, error) {
 	if node == nil {
 		return nil, fmt.Errorf("singbox: nil node")
 	}
@@ -110,6 +120,21 @@ func Build(node *panel.NodeConfig, users []panel.UserInfo) (map[string]any, erro
 				map[string]any{"ip_cidr": privateCIDRs, "action": "reject"},
 			},
 			"final": "direct",
+		}
+	}
+	if strings.TrimSpace(opts.V2RayAPIListen) != "" {
+		names := make([]string, 0, len(users))
+		for _, u := range users {
+			names = append(names, userName(u))
+		}
+		cfg["experimental"] = map[string]any{
+			"v2ray_api": map[string]any{
+				"listen": strings.TrimSpace(opts.V2RayAPIListen),
+				"stats": map[string]any{
+					"enabled": true,
+					"users":   names,
+				},
+			},
 		}
 	}
 	return cfg, nil

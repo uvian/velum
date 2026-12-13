@@ -871,15 +871,42 @@ func (r *runner) apply(ctx context.Context, node *panel.NodeConfig, users []pane
 		r.metrics.Reloads.Add(1)
 		r.gate.SetNodeLimit(node.Tag, nodeUpMbps(node))
 		r.gate.LoadUsers(node.Tag, toGateUsers(users))
-		if err := k.Reload(ctx, node, users); err != nil {
-			return err
+		if !k.Supported(node.Protocol) {
+			nextK, err := r.registry.For(node.Protocol)
+			if err != nil {
+				return err
+			}
+			// 切换内核前先抢救旧内核最后一拍未采样流量再关闭。
+			if s, ok := k.(kernel.TrafficSampler); ok {
+				for uid, d := range s.SampleTraffic() {
+					r.traffic.Add(uid, d[0], d[1])
+				}
+			}
+			if err := k.Close(); err != nil {
+				slog.Warn("close previous kernel before switch", "old_kernel", k.Name(), "err", err)
+			}
+			if s, ok := k.(kernel.TrafficSampler); ok {
+				for uid, d := range s.SampleTraffic() {
+					r.traffic.Add(uid, d[0], d[1])
+				}
+			}
+			if err := nextK.Start(ctx, node, users); err != nil {
+				r.kernel = nil
+				return err
+			}
+			r.kernel = nextK
+			k = nextK
+		} else {
+			if err := k.Reload(ctx, node, users); err != nil {
+				return err
+			}
 		}
 		r.node = node
 		r.users = users
 		r.updateClientMetaLocked(k, node)
 		r.metrics.Users.Store(int64(len(users)))
 		r.metrics.KernelRestarts.Add(1)
-		slog.Info("kernel reloaded", "tag", node.Tag, "protocol", node.Protocol,
+		slog.Info("kernel reloaded", "kernel", k.Name(), "tag", node.Tag, "protocol", node.Protocol,
 			"security", securityLabel(node), "network", node.Network, "port", node.ServerPort,
 			"users", len(users), "audit_block_rules", len(node.AuditBlockRules))
 		if !slog.Default().Enabled(ctx, slog.LevelInfo) {
@@ -1022,13 +1049,17 @@ func (r *runner) report(ctx context.Context) error {
 		Alive:   alive,
 		Online:  onlineCount(online),
 	}
+	kernelOK := k != nil
+	if hc, ok := k.(kernel.HealthChecker); ok {
+		kernelOK = hc.Healthy()
+	}
 	if l, err := sysinfo.Stat(); err == nil {
 		rep.Status = &panel.LoadStatus{
 			CPU:          l.CPUPercent,
 			Mem:          panel.Usage{Total: l.MemTotal, Used: l.MemUsed},
 			Swap:         panel.Usage{Total: l.SwapTotal, Used: l.SwapUsed},
 			Disk:         panel.Usage{Total: l.DiskTotal, Used: l.DiskUsed},
-			KernelStatus: k != nil,
+			KernelStatus: kernelOK,
 		}
 	} else {
 		slog.Warn("sysinfo unavailable; status will be skipped", "err", err)
@@ -1039,7 +1070,7 @@ func (r *runner) report(ctx context.Context) error {
 		ActiveConnections: int(r.metrics.ActiveConns.Load()),
 		TotalUsers:        len(users),
 		ActiveUsers:       len(nextAliveUIDs),
-		KernelStatus:      k != nil,
+		KernelStatus:      kernelOK,
 		Kernel:            k.Name(),
 		Version:           version,
 	}
@@ -1248,12 +1279,13 @@ func finger(n *panel.NodeConfig) string {
 	case "hysteria", "hysteria2", "hy2":
 		hyBW = fmt.Sprintf("%d/%d", n.UpMbps, n.DownMbps)
 	}
-	return fmt.Sprintf("%s|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s",
+	return fmt.Sprintf("%s|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%t|%s|%s",
 		n.Tag, n.Protocol, n.ListenIP, n.TLS, n.ServerPort, n.Network, hyBW,
 		n.Flow, n.Decryption, n.Cipher, n.ServerKey, n.ServerName,
 		string(certJSON), string(n.TLSSettings), string(n.NetworkSettings),
 		string(routesJSON), string(n.CustomRoutes), string(n.CustomOutbounds),
-		string(auditBlockJSON))
+		string(auditBlockJSON),
+		n.Obfs, n.ObfsPassword, n.Congestion, n.AuthTimeout, n.ZeroRTT, n.Heartbeat, string(n.PaddingScheme))
 }
 
 func diff(old, new []panel.UserInfo) (added, deleted, modified []panel.UserInfo) {

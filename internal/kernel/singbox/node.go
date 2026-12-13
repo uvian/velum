@@ -6,8 +6,11 @@
 //
 // 取舍（重要）：
 //   - sing-box 没有"热更用户"的 API（experimental.v2ray_api 只管统计，clash_api 不管用户），
-//     所以用户变化靠**重启进程**生效。这里做了合并重启（debounce），避免面板批量改用户时
-//     把进程反复拉起。
+//     所以用户变化靠**重启进程**生效。UpdateUsers 内置真正的防抖合并重启（debounce），
+//     避免面板短时间批量推送 delta 时把子进程反复拉起。
+//   - 流量统计按二进制能力自动探测：若本机 sing-box 编译包含 with_v2ray_api，自动挂载
+//     loopback experimental.v2ray_api 并通过 gRPC QueryStats 回传每用户增量流量；
+//     若为官方默认发布版（未编入 with_v2ray_api），则安全降级并不中断启动，同时打印明确提示。
 //   - 重启意味着该节点上的连接会断一次。这是 sing-box 的固有限制，不是实现偷懒；
 //     需要零中断的协议请用 xray 侧承载（vless/vmess/trojan/ss2022 支持热更用户）。
 package singbox
@@ -36,10 +39,22 @@ var protocols = map[string]struct{}{
 	"hysteria":  {},
 }
 
+const (
+	defaultDebounce       = 1500 * time.Millisecond
+	defaultRestartBackoff = 2 * time.Second
+	maxRestartBackoff     = 30 * time.Second
+)
+
 // Options 是进程相关配置，来自 config.yaml 的 Kernel 段。
 type Options struct {
 	Binary  string // 默认 sing-box
 	WorkDir string // 默认 run/singbox，放生成的 config 与日志
+	// Debounce 控制 UpdateUsers 合并重启的防抖窗口（默认 1.5s；< 0 表示立即同步重启，测试用）。
+	Debounce time.Duration
+	// LogMaxBytes 单个节点日志文件的滚动上限（默认 10 MiB，自动轮转到 .1 备份）。
+	LogMaxBytes int64
+	// RestartBackoff 子进程异常退出后的初始退避重拉间隔（默认 2s，指数退避上限 30s；< 0 禁用自动重拉）。
+	RestartBackoff time.Duration
 }
 
 // Node 是一个 sing-box 承载的节点。
@@ -47,21 +62,34 @@ type Node struct {
 	opts Options
 	gate *gate.Gate
 
-	mu      sync.Mutex
-	tag     string
-	node    *panel.NodeConfig
-	users   []panel.UserInfo
-	proc    process
-	cfgPath string
-	logPath string
-	// gen 每次写盘自增，用于日志里分辨"这批用户是哪次重启带上去的"。
-	gen int
+	mu         sync.Mutex
+	tag        string
+	node       *panel.NodeConfig
+	users      []panel.UserInfo
+	proc       process
+	cfgPath    string
+	logPath    string
+	statsAddr  string
+	gen        int
+	closed     bool
+	lifeCtx    context.Context
+	lifeCancel context.CancelFunc
+
+	debounceTimer *time.Timer
+	debounceSeq   uint64
+
+	v2rayAPIChecked   bool
+	v2rayAPISupported bool
+	v2rayAPIWarned    bool
+
+	pendingMu      sync.Mutex
+	pendingTraffic map[int][2]int64
 }
 
 // 两个可替换点，只为让单测不必真的拉进程 / 占端口。
 var (
 	newProcess = newExecProcess
-	waitFor    = waitPort
+	waitFor    = waitReady
 )
 
 // process 抽象子进程，测试里替换成假实现。
@@ -69,6 +97,8 @@ type process interface {
 	Start() error
 	Stop() error
 	Running() bool
+	Done() <-chan struct{}
+	ExitErr() error
 }
 
 func New(g *gate.Gate, opts Options) *Node {
@@ -77,6 +107,15 @@ func New(g *gate.Gate, opts Options) *Node {
 	}
 	if opts.WorkDir == "" {
 		opts.WorkDir = filepath.Join("run", "singbox")
+	}
+	if opts.Debounce == 0 {
+		opts.Debounce = defaultDebounce
+	}
+	if opts.LogMaxBytes <= 0 {
+		opts.LogMaxBytes = defaultLogMaxBytes
+	}
+	if opts.RestartBackoff == 0 {
+		opts.RestartBackoff = defaultRestartBackoff
 	}
 	return &Node{opts: opts, gate: g}
 }
@@ -88,6 +127,13 @@ func (n *Node) Supported(protocol string) bool {
 	return ok
 }
 
+// Healthy 反映子进程当前是否处于真实存活状态（供 runner.report 向面板上报 kernel_status）。
+func (n *Node) Healthy() bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return !n.closed && n.proc != nil && n.proc.Running()
+}
+
 func normalize(p string) string {
 	p = strings.ToLower(strings.TrimSpace(p))
 	if p == "hysteria2" || p == "hy2" {
@@ -96,9 +142,39 @@ func normalize(p string) string {
 	return p
 }
 
+func (n *Node) ensureLifeLocked() {
+	if n.lifeCtx == nil || n.closed {
+		n.lifeCtx, n.lifeCancel = context.WithCancel(context.Background())
+		n.closed = false
+	}
+}
+
+func (n *Node) cancelDebounceLocked() {
+	if n.debounceTimer != nil {
+		n.debounceTimer.Stop()
+		n.debounceTimer = nil
+	}
+	n.debounceSeq++
+}
+
+func (n *Node) supportsV2RayAPILocked() bool {
+	if !n.v2rayAPIChecked {
+		n.v2rayAPIChecked = true
+		n.v2rayAPISupported = probeV2RayAPI(n.opts.Binary)
+		if !n.v2rayAPISupported && !n.v2rayAPIWarned {
+			n.v2rayAPIWarned = true
+			slog.Warn("singbox: binary built without with_v2ray_api; per-user traffic reporting disabled (rebuild sing-box with -tags with_v2ray_api to enable)",
+				"binary", n.opts.Binary)
+		}
+	}
+	return n.v2rayAPISupported
+}
+
 func (n *Node) Start(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	n.ensureLifeLocked()
+	n.cancelDebounceLocked()
 	return n.startLocked(ctx, node, users)
 }
 
@@ -113,7 +189,16 @@ func (n *Node) startLocked(ctx context.Context, node *panel.NodeConfig, users []
 		return fmt.Errorf("singbox: 非法端口 %d", node.ServerPort)
 	}
 
-	cfg, err := Build(node, users)
+	var statsAddr string
+	if n.supportsV2RayAPILocked() {
+		if addr, err := allocLoopbackAddr(); err == nil {
+			statsAddr = addr
+		} else {
+			slog.Warn("singbox: failed to allocate loopback port for v2ray_api stats; continuing without traffic stats", "err", err)
+		}
+	}
+
+	cfg, err := BuildWithOptions(node, users, BuildOptions{V2RayAPIListen: statsAddr})
 	if err != nil {
 		return err
 	}
@@ -136,35 +221,107 @@ func (n *Node) startLocked(ctx context.Context, node *panel.NodeConfig, users []
 		return fmt.Errorf("singbox: 写 config: %w", err)
 	}
 
+	// 换配置 = 换进程。停旧进程前先抢救最后一拍统计流量，避免重启丢计费数据。
+	if n.proc != nil {
+		n.harvestStatsBestEffort(n.statsAddr)
+		oldProc := n.proc
+		n.proc = nil
+		n.statsAddr = ""
+		if err := oldProc.Stop(); err != nil {
+			slog.Warn("singbox: 停旧进程", "tag", tag, "err", err)
+		}
+	}
+
 	n.tag = tag
 	n.node = node
-	n.users = users
+	n.users = append([]panel.UserInfo(nil), users...)
 	n.cfgPath = cfgPath
 	n.logPath = logPath
 	n.gen++
+	gen := n.gen
 
-	// 换配置 = 换进程。先停旧的，再用新 config 起（sing-box 不支持热加载）。
-	if n.proc != nil {
-		if err := n.proc.Stop(); err != nil {
-			slog.Warn("singbox: 停旧进程", "tag", tag, "err", err)
-		}
-		n.proc = nil
-	}
-	if n.proc == nil {
-		n.proc = newProcess(n.opts.Binary, []string{"run", "-c", cfgPath}, logPath)
-	}
-	if err := n.proc.Start(); err != nil {
+	proc := newProcess(n.opts.Binary, []string{"run", "-c", cfgPath}, logPath, n.opts.LogMaxBytes)
+	if err := proc.Start(); err != nil {
 		return fmt.Errorf("singbox: 启动 %s: %w", n.opts.Binary, err)
 	}
-	if err := waitFor(ctx, node.ListenIP, node.ServerPort, 10*time.Second); err != nil {
+	if err := waitFor(ctx, node.Protocol, node.ListenIP, node.ServerPort, statsAddr, proc, 10*time.Second); err != nil {
 		// 端口没起来通常是 config 被 sing-box 拒了，日志尾巴比 err 有用。
-		_ = n.proc.Stop()
-		n.proc = nil
+		_ = proc.Stop()
 		return fmt.Errorf("singbox: 端口 %d 未就绪: %w（日志 %s: %s）", node.ServerPort, err, logPath, tail(logPath, 800))
 	}
+	n.proc = proc
+	n.statsAddr = statsAddr
+	lifeCtx := n.lifeCtx
 	slog.Info("singbox started", "tag", tag, "protocol", node.Protocol, "port", node.ServerPort,
-		"users", len(users), "config", cfgPath, "gen", n.gen)
+		"users", len(users), "config", cfgPath, "gen", gen, "v2ray_api", statsAddr != "")
+
+	if done := proc.Done(); done != nil {
+		go n.watchProcess(lifeCtx, proc, done, gen, time.Now())
+	}
 	return nil
+}
+
+// watchProcess 监控子进程是否异常退出；一旦崩溃立即置 proc=nil（让 Healthy()=false 并上报面板），
+// 并在允许自动拉起时按指数退避重启以自愈。
+func (n *Node) watchProcess(lifeCtx context.Context, proc process, done <-chan struct{}, gen int, startedAt time.Time) {
+	if done == nil {
+		return
+	}
+	select {
+	case <-done:
+	case <-lifeCtx.Done():
+		return
+	}
+
+	n.mu.Lock()
+	if n.closed || n.proc != proc || n.gen != gen {
+		n.mu.Unlock()
+		return
+	}
+	tag := n.tag
+	logPath := n.logPath
+	n.proc = nil
+	n.statsAddr = ""
+	backoff := n.opts.RestartBackoff
+	n.mu.Unlock()
+
+	slog.Error("singbox exited unexpectedly",
+		"tag", tag, "gen", gen, "uptime", time.Since(startedAt).Round(time.Millisecond).String(),
+		"err", proc.ExitErr(), "log_tail", tail(logPath, 800))
+
+	if backoff < 0 {
+		return
+	}
+
+	curBackoff := backoff
+	for {
+		timer := time.NewTimer(curBackoff)
+		select {
+		case <-lifeCtx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+
+		n.mu.Lock()
+		if n.closed || n.gen != gen || n.node == nil {
+			n.mu.Unlock()
+			return
+		}
+		node := n.node
+		users := append([]panel.UserInfo(nil), n.users...)
+		err := n.startLocked(lifeCtx, node, users)
+		n.mu.Unlock()
+		if err == nil {
+			slog.Info("singbox recovered after unexpected exit", "tag", tag)
+			return
+		}
+		slog.Warn("singbox auto-restart failed; retrying", "tag", tag, "next_in", curBackoff.String(), "err", err)
+		curBackoff *= 2
+		if curBackoff > maxRestartBackoff {
+			curBackoff = maxRestartBackoff
+		}
+	}
 }
 
 func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig, users []panel.UserInfo) error {
@@ -173,6 +330,8 @@ func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig, users []panel
 	if n.node == nil {
 		return fmt.Errorf("singbox: not started")
 	}
+	n.ensureLifeLocked()
+	n.cancelDebounceLocked()
 	if users == nil {
 		users = n.users
 	}
@@ -181,7 +340,7 @@ func (n *Node) Reload(ctx context.Context, node *panel.NodeConfig, users []panel
 }
 
 // UpdateUsers：sing-box 无法热更用户，只能重写 config 再重启。
-// 同一批变更会被合并成一次重启（调用方可能连续推 delta）。
+// 连续到达的用户变更会在 Debounce 窗口内合并成一次重启；配置非法（如 fail-closed 限速/空用户）立即同步报错。
 func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel.UserInfo) error {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -192,21 +351,114 @@ func (n *Node) UpdateUsers(ctx context.Context, added, deleted, modified []panel
 	if sameUsers(n.users, users) {
 		return nil
 	}
-	slog.Info("singbox restarting for user change",
-		"tag", n.tag, "added", len(added), "deleted", len(deleted), "modified", len(modified), "total", len(users))
-	return n.startLocked(ctx, n.node, users)
+	// 先做前置校验（fail-closed：空用户 / 设备数 / 限速等），避免防抖异步阶段才暴露配置错误。
+	if _, err := Build(n.node, users); err != nil {
+		return err
+	}
+	n.users = users
+
+	if n.opts.Debounce < 0 {
+		n.cancelDebounceLocked()
+		slog.Info("singbox restarting for user change",
+			"tag", n.tag, "added", len(added), "deleted", len(deleted), "modified", len(modified), "total", len(users))
+		return n.startLocked(ctx, n.node, users)
+	}
+
+	n.cancelDebounceLocked()
+	seq := n.debounceSeq
+	delay := n.opts.Debounce
+	n.debounceTimer = time.AfterFunc(delay, func() {
+		n.flushDebouncedRestart(seq)
+	})
+	slog.Debug("singbox user change coalesced for debounced restart",
+		"tag", n.tag, "added", len(added), "deleted", len(deleted), "modified", len(modified),
+		"total", len(users), "delay", delay.String())
+	return nil
+}
+
+func (n *Node) flushDebouncedRestart(seq uint64) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.closed || n.debounceSeq != seq || n.node == nil {
+		return
+	}
+	n.debounceTimer = nil
+	slog.Info("singbox restarting for coalesced user changes", "tag", n.tag, "total", len(n.users))
+	if err := n.startLocked(n.lifeCtx, n.node, n.users); err != nil {
+		slog.Error("singbox debounced restart failed", "tag", n.tag, "err", err)
+	}
+}
+
+// SampleTraffic 实现 kernel.TrafficSampler：当 sing-box 启用了 experimental.v2ray_api 时，
+// 拉取并重置每用户上下行增量，并与重启/关闭前抢救出的 pendingTraffic 合并返回。
+func (n *Node) SampleTraffic() map[int][2]int64 {
+	n.mu.Lock()
+	addr := ""
+	if !n.closed && n.proc != nil && n.proc.Running() {
+		addr = n.statsAddr
+	}
+	n.mu.Unlock()
+
+	if addr != "" {
+		n.harvestStatsBestEffort(addr)
+	}
+
+	n.pendingMu.Lock()
+	defer n.pendingMu.Unlock()
+	if len(n.pendingTraffic) == 0 {
+		return nil
+	}
+	out := n.pendingTraffic
+	n.pendingTraffic = nil
+	return out
+}
+
+func (n *Node) harvestStatsBestEffort(addr string) {
+	if addr == "" {
+		return
+	}
+	delta, err := queryV2RayStats(context.Background(), addr)
+	if err != nil {
+		slog.Debug("singbox: query v2ray_api stats failed", "addr", addr, "err", err)
+		return
+	}
+	if len(delta) == 0 {
+		return
+	}
+	n.pendingMu.Lock()
+	if n.pendingTraffic == nil {
+		n.pendingTraffic = make(map[int][2]int64, len(delta))
+	}
+	for uid, d := range delta {
+		cur := n.pendingTraffic[uid]
+		n.pendingTraffic[uid] = [2]int64{cur[0] + d[0], cur[1] + d[1]}
+	}
+	n.pendingMu.Unlock()
 }
 
 func (n *Node) Close() error {
 	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.proc == nil {
+	n.closed = true
+	n.cancelDebounceLocked()
+	if n.lifeCancel != nil {
+		n.lifeCancel()
+	}
+	proc := n.proc
+	statsAddr := n.statsAddr
+	tag := n.tag
+	n.proc = nil
+	n.statsAddr = ""
+	n.node = nil
+	n.mu.Unlock()
+
+	if statsAddr != "" {
+		n.harvestStatsBestEffort(statsAddr)
+	}
+	if proc == nil {
 		return nil
 	}
-	err := n.proc.Stop()
-	n.proc = nil
-	n.node = nil
-	slog.Info("singbox stopped", "tag", n.tag)
+	err := proc.Stop()
+	slog.Info("singbox stopped", "tag", tag)
 	return err
 }
 
@@ -253,16 +505,4 @@ func sameUsers(a, b []panel.UserInfo) bool {
 		}
 	}
 	return true
-}
-
-func tail(path string, max int) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	s := string(b)
-	if len(s) > max {
-		s = s[len(s)-max:]
-	}
-	return strings.TrimSpace(s)
 }

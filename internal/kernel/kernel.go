@@ -46,7 +46,12 @@ func (r *Registry) Names() []string {
 }
 
 // TrafficSampler 是可选能力：内核能给出「自上次采样以来」每用户增量流量时实现它。
-// xray 的 stats 是累计值，必须做差；sing-box 侧暂不实现（返回空即可）。
 type TrafficSampler interface {
 	SampleTraffic() map[int][2]int64
+}
+
+// HealthChecker 是可选能力：内核能反映自身实时健康状态时实现它
+// （例如子进程内核异常退出后即时向面板上报 kernel_status=false）。
+type HealthChecker interface {
+	Healthy() bool
 }

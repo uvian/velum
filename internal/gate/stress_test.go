@@ -221,18 +221,23 @@ func TestGateHighConcurrencyStress(t *testing.T) {
 	}
 
 	// 所有 Release 结束后，每用户与节点级活跃连接必须严格归零，无计数泄漏
-	g.mu.Lock()
-	for k, st := range g.users {
-		if active := st.activeConnsLocked(); active != 0 {
-			g.mu.Unlock()
-			t.Fatalf("user %s leaked activeConns=%d after all releases", k, active)
+	for i := range g.shards {
+		sh := &g.shards[i]
+		sh.mu.Lock()
+		for k, st := range sh.users {
+			if active := st.activeConnsLocked(); active != 0 {
+				sh.mu.Unlock()
+				t.Fatalf("user %s>%s leaked activeConns=%d after all releases", k.tag, k.email, active)
+			}
 		}
+		sh.mu.Unlock()
 	}
-	if nc := g.nodeConns["node-stress"]; nc != 0 {
-		g.mu.Unlock()
-		t.Fatalf("node-stress leaked nodeConns=%d after all releases", nc)
+	g.nodesMu.RLock()
+	ne := g.nodes["node-stress"]
+	g.nodesMu.RUnlock()
+	if ne != nil && ne.activeConns.Load() != 0 {
+		t.Fatalf("node-stress leaked nodeConns=%d after all releases", ne.activeConns.Load())
 	}
-	g.mu.Unlock()
 }
 
 func BenchmarkGateAdmitTrackRelease(b *testing.B) {
@@ -250,4 +255,91 @@ func BenchmarkGateAdmitTrackRelease(b *testing.B) {
 			}
 		}
 	})
+}
+
+func BenchmarkGateAdmitTrackReleaseMultiUser(b *testing.B) {
+	const numUsers = 512
+	g := NewWithOptions(Options{MaxConnsPerUser: 512, MaxConnsPerNode: 65536})
+	defer g.Close()
+	users := make([]User, numUsers)
+	ips := make([]string, numUsers)
+	for i := range users {
+		users[i] = User{
+			UID:         i + 1,
+			Email:       fmt.Sprintf("%d.bench-%d", i+1, i+1),
+			SpeedLimit:  100,
+			DeviceLimit: 5,
+		}
+		ips[i] = fmt.Sprintf("198.51.%d.%d", (i/250)+1, (i%250)+1)
+	}
+	g.LoadUsers("node-bench", users)
+	ctx := context.Background()
+
+	var workerSeq atomic.Uint64
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		idx := int(workerSeq.Add(1))
+		for pb.Next() {
+			u := users[idx%numUsers]
+			ip := ips[idx%numUsers]
+			idx++
+			if err := g.Admit(ctx, "node-bench", u.Email, ip); err == nil {
+				g.TrackConn("node-bench", u.Email, ip)
+				_ = g.Rate("node-bench", u.Email)
+				g.Release("node-bench", u.Email, ip)
+			}
+		}
+	})
+}
+
+func BenchmarkGateMultiUserWithConcurrentOnline(b *testing.B) {
+	const numUsers = 1024
+	g := NewWithOptions(Options{MaxConnsPerUser: 512, MaxConnsPerNode: 65536})
+	defer g.Close()
+	users := make([]User, numUsers)
+	ips := make([]string, numUsers)
+	for i := range users {
+		users[i] = User{
+			UID:         i + 1,
+			Email:       fmt.Sprintf("%d.bench-%d", i+1, i+1),
+			SpeedLimit:  100,
+			DeviceLimit: 5,
+		}
+		ips[i] = fmt.Sprintf("203.0.%d.%d", (i/250)+1, (i%250)+1)
+	}
+	g.LoadUsers("node-bench", users)
+	ctx := context.Background()
+
+	stopOnline := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stopOnline:
+				return
+			default:
+				_ = g.Online("node-bench")
+			}
+		}
+	}()
+
+	var workerSeq atomic.Uint64
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		idx := int(workerSeq.Add(1))
+		for pb.Next() {
+			u := users[idx%numUsers]
+			ip := ips[idx%numUsers]
+			idx++
+			if err := g.Admit(ctx, "node-bench", u.Email, ip); err == nil {
+				g.TrackConn("node-bench", u.Email, ip)
+				g.Release("node-bench", u.Email, ip)
+			}
+		}
+	})
+	b.StopTimer()
+	close(stopOnline)
+	wg.Wait()
 }

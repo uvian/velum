@@ -3,12 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/uvian/velum/internal/config"
 	"github.com/uvian/velum/internal/gate"
+	"github.com/uvian/velum/internal/kernel"
 	"github.com/uvian/velum/internal/metrics"
 	"github.com/uvian/velum/internal/panel"
 )
@@ -286,5 +289,83 @@ func TestFingerIncludesCriticalFields(t *testing.T) {
 	hy2.UpMbps = 200
 	if finger(hy1) == finger(&hy2) {
 		t.Fatal("hysteria2 UpMbps change must change finger")
+	}
+	hyObfs := *hy1
+	hyObfs.Obfs = "salamander"
+	hyObfs.ObfsPassword = "pw"
+	if finger(hy1) == finger(&hyObfs) {
+		t.Fatal("hysteria2 Obfs change must change finger")
+	}
+	tuic1 := &panel.NodeConfig{Protocol: "tuic", Tag: "t1", ServerPort: 443, Congestion: "bbr"}
+	tuic2 := *tuic1
+	tuic2.ZeroRTT = true
+	if finger(tuic1) == finger(&tuic2) {
+		t.Fatal("tuic ZeroRTT change must change finger")
+	}
+}
+
+type unhealthyFakeKernel struct {
+	fakeKernel
+	healthy bool
+	proto   string
+}
+
+func (u *unhealthyFakeKernel) Supported(p string) bool { return u.proto == "" || u.proto == p }
+func (u *unhealthyFakeKernel) Healthy() bool           { return u.healthy }
+
+func TestReportPropagatesHealthCheckerStatus(t *testing.T) {
+	var gotPayload map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotPayload)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	cfg := &config.Conf{}
+	cfg.Node.PullEvery = 60
+	g := gate.New()
+	defer g.Close()
+	r := newRunner(cfg, panel.New(srv.URL, 7, "tok", time.Second), g, metrics.New())
+	uk := &unhealthyFakeKernel{healthy: false}
+	r.kernel = uk
+	r.node = &panel.NodeConfig{Protocol: "tuic", ServerPort: 443, Tag: "node-7"}
+
+	if err := r.report(context.Background()); err != nil {
+		t.Fatalf("report: %v", err)
+	}
+	metricsObj, _ := gotPayload["metrics"].(map[string]any)
+	if metricsObj["kernel_status"] != false {
+		t.Fatalf("expected metrics.kernel_status=false when Healthy()=false, got %#v", metricsObj["kernel_status"])
+	}
+	if statusObj, ok := gotPayload["status"].(map[string]any); ok {
+		if statusObj["kernel_status"] != false {
+			t.Fatalf("expected status.kernel_status=false when Healthy()=false, got %#v", statusObj["kernel_status"])
+		}
+	}
+}
+
+func TestApplySwitchesKernelWhenProtocolChanges(t *testing.T) {
+	cfg := &config.Conf{}
+	cfg.Node.PullEvery = 60
+	g := gate.New()
+	defer g.Close()
+	r := newRunner(cfg, panel.New("http://127.0.0.1:1", 7, "tok", time.Second), g, metrics.New())
+	oldK := &unhealthyFakeKernel{healthy: true, proto: "vless"}
+	newK := &unhealthyFakeKernel{healthy: true, proto: "tuic"}
+	r.registry = kernel.NewRegistry(oldK, newK)
+	r.kernel = oldK
+	r.node = &panel.NodeConfig{Protocol: "vless", ServerPort: 443, Tag: "node-7"}
+	users := []panel.UserInfo{{ID: 1, UUID: "u1"}}
+	r.users = users
+
+	nextNode := &panel.NodeConfig{Protocol: "tuic", ServerPort: 443, Tag: "node-7"}
+	if err := r.apply(context.Background(), nextNode, users, true); err != nil {
+		t.Fatalf("apply kernel switch: %v", err)
+	}
+	if !oldK.closed {
+		t.Fatal("expected old kernel to be closed on protocol switch")
+	}
+	if r.kernel != newK || len(newK.started) != 1 {
+		t.Fatalf("expected switch to new kernel with 1 user, got kernel=%v started=%d", r.kernel, len(newK.started))
 	}
 }

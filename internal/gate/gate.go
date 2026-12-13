@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -127,29 +128,56 @@ type Limits struct {
 	ExpireAt     int64
 }
 
+const numShards = 64
+
+type userKey struct {
+	tag   string
+	email string
+}
+
+type uidTagKey struct {
+	tag string
+	uid int
+}
+
+type nodeEntry struct {
+	speedLimit  atomic.Int64 // Mbps，节点级
+	activeConns atomic.Int64 // 当前节点活跃并发连接总数（原子计数，无全局锁）
+}
+
+type userShard struct {
+	mu    sync.Mutex
+	users map[userKey]*userState
+	_     [40]byte // 隔离相邻分片互斥锁，降低多核伪共享
+}
+
 // Gate 实现 vendored xray 里 app/usergate.Gate（含连接跟踪与释放）。
+//
+// 并发结构：
+//   - 热路径（Admit / TrackConn / Release / Rate）按 (tag, email) 路由到 64 个独立分片锁，
+//     并用零分配结构体键 userKey 消除热路径字符串拼接开销；
+//   - 节点级并发数与限速、全局并发上限均走原子计数，避免 Online()/sweeper() 与不同用户互相阻塞。
 type Gate struct {
 	opts Options
 
-	mu              sync.Mutex
-	maxConnsPerUser int
-	maxConnsPerNode int
-	nodes           map[string]*nodeLimits // tag -> 节点级限制
-	nodeConns       map[string]int         // tag -> 当前节点活跃并发连接总数（O(1) 判定）
-	users           map[string]*userState  // tag>email -> 状态
-	byUID           map[string]string      // tag>uid -> tag>email 索引（供跨节点 sync.devices 快速查找）
-	seenAt          map[string]time.Time   // tag>email -> 最近一次 Admit
-	stop            chan struct{}
-	once            sync.Once
+	maxConnsPerUser atomic.Int64
+	maxConnsPerNode atomic.Int64
+
+	nodesMu sync.RWMutex
+	nodes   map[string]*nodeEntry
+
+	uidMu sync.RWMutex
+	byUID map[uidTagKey]userKey // (tag, uid) -> (tag, email) 索引（供跨节点 sync.devices 快速查找）
+
+	shards [numShards]userShard
+
+	stop chan struct{}
+	once sync.Once
 
 	// onReject 在拒绝连接时回调（metrics 计数用），可为 nil。
 	onReject func(err error)
 	// onRateChange 在用户限速变更时回调（供 usergate 原地更新活跃令牌桶），可为 nil。
 	onRateChange func(tag, email string, bytesPerSec int64)
-}
-
-type nodeLimits struct {
-	speedLimit int // Mbps，节点级
 }
 
 type ipState struct {
@@ -159,21 +187,79 @@ type ipState struct {
 }
 
 type userState struct {
-	tag     string
-	uid     int
-	email   string
-	limit   Limits
-	ips     map[string]*ipState  // normalized ip -> 本地连接态
-	remote  map[string]time.Time // normalized ip -> 跨节点同步到的其他节点在线 IP
-	cleared map[string]time.Time // 最近本节点刚驱逐/过期的 IP，防 sync.devices 延迟回声复活
+	tag        string
+	uid        int
+	email      string
+	node       *nodeEntry
+	limit      Limits
+	totalConns int                  // 该用户当前所有 IP 活跃连接之和（O(1) 并发判定）
+	ips        map[string]*ipState  // normalized ip -> 本地连接态
+	remote     map[string]time.Time // normalized ip -> 跨节点同步到的其他节点在线 IP
+	cleared    map[string]time.Time // 最近本节点刚驱逐/过期的 IP，防 sync.devices 延迟回声复活
 }
 
 func (st *userState) activeConnsLocked() int {
-	total := 0
-	for _, is := range st.ips {
-		total += is.activeConns
+	return st.totalConns
+}
+
+func shardIndex(tag, email string) uint32 {
+	const (
+		offset32 = 2166136261
+		prime32  = 16777619
+	)
+	var h uint32 = offset32
+	for i := 0; i < len(tag); i++ {
+		h ^= uint32(tag[i])
+		h *= prime32
 	}
-	return total
+	h ^= '>'
+	h *= prime32
+	for i := 0; i < len(email); i++ {
+		h ^= uint32(email[i])
+		h *= prime32
+	}
+	return h & (numShards - 1)
+}
+
+func (g *Gate) shardFor(tag, email string) *userShard {
+	return &g.shards[shardIndex(tag, email)]
+}
+
+func (g *Gate) getOrCreateNode(tag string) *nodeEntry {
+	g.nodesMu.RLock()
+	ne := g.nodes[tag]
+	g.nodesMu.RUnlock()
+	if ne != nil {
+		return ne
+	}
+	g.nodesMu.Lock()
+	ne = g.nodes[tag]
+	if ne == nil {
+		ne = &nodeEntry{}
+		g.nodes[tag] = ne
+	}
+	g.nodesMu.Unlock()
+	return ne
+}
+
+func addNodeConns(ne *nodeEntry, delta int64) {
+	if ne == nil || delta == 0 {
+		return
+	}
+	if delta > 0 {
+		ne.activeConns.Add(delta)
+		return
+	}
+	for {
+		cur := ne.activeConns.Load()
+		next := cur + delta
+		if next < 0 {
+			next = 0
+		}
+		if ne.activeConns.CompareAndSwap(cur, next) {
+			return
+		}
+	}
 }
 
 func New() *Gate {
@@ -191,15 +277,15 @@ func NewWithOptions(opts Options) *Gate {
 		maxNodeConns = 0
 	}
 	g := &Gate{
-		opts:            o,
-		maxConnsPerUser: maxConns,
-		maxConnsPerNode: maxNodeConns,
-		nodes:           make(map[string]*nodeLimits),
-		nodeConns:       make(map[string]int),
-		users:           make(map[string]*userState),
-		byUID:           make(map[string]string),
-		seenAt:          make(map[string]time.Time),
-		stop:            make(chan struct{}),
+		opts:  o,
+		nodes: make(map[string]*nodeEntry),
+		byUID: make(map[uidTagKey]userKey),
+		stop:  make(chan struct{}),
+	}
+	g.maxConnsPerUser.Store(int64(maxConns))
+	g.maxConnsPerNode.Store(int64(maxNodeConns))
+	for i := range g.shards {
+		g.shards[i].users = make(map[userKey]*userState)
 	}
 	go g.sweeper()
 	return g
@@ -210,9 +296,7 @@ func (g *Gate) SetMaxConnsPerUser(n int) {
 	if n < 0 {
 		n = 0
 	}
-	g.mu.Lock()
-	g.maxConnsPerUser = n
-	g.mu.Unlock()
+	g.maxConnsPerUser.Store(int64(n))
 }
 
 // SetMaxConnsPerNode 热更新单节点最大活跃并发连接总数（0 = 不限），支持 SIGHUP 不中断调整。
@@ -220,18 +304,7 @@ func (g *Gate) SetMaxConnsPerNode(n int) {
 	if n < 0 {
 		n = 0
 	}
-	g.mu.Lock()
-	g.maxConnsPerNode = n
-	g.mu.Unlock()
-}
-
-func (g *Gate) addNodeConnsLocked(tag string, delta int) {
-	next := g.nodeConns[tag] + delta
-	if next <= 0 {
-		delete(g.nodeConns, tag)
-		return
-	}
-	g.nodeConns[tag] = next
+	g.maxConnsPerNode.Store(int64(n))
 }
 
 // OnReject 注册拒绝回调。只应设置一次（main 启动时），不做并发保护。
@@ -248,24 +321,29 @@ func (g *Gate) rejectHeld(err error) error {
 }
 
 func (g *Gate) SetNodeLimit(tag string, mbps int) {
-	g.mu.Lock()
-	g.nodes[tag] = &nodeLimits{speedLimit: mbps}
+	ne := g.getOrCreateNode(tag)
+	ne.speedLimit.Store(int64(mbps))
+
+	cb := g.onRateChange
+	if cb == nil {
+		return
+	}
 	type change struct {
 		email string
 		rate  int64
 	}
 	var changes []change
-	if g.onRateChange != nil {
-		prefix := tag + ">"
-		now := g.opts.Now()
-		for k, st := range g.users {
-			if strings.HasPrefix(k, prefix) {
-				changes = append(changes, change{email: st.email, rate: g.effectiveRateLocked(tag, st, now)})
+	now := g.opts.Now()
+	for i := range g.shards {
+		sh := &g.shards[i]
+		sh.mu.Lock()
+		for k, st := range sh.users {
+			if k.tag == tag {
+				changes = append(changes, change{email: st.email, rate: effectiveRateLocked(st, now)})
 			}
 		}
+		sh.mu.Unlock()
 	}
-	cb := g.onRateChange
-	g.mu.Unlock()
 	for _, c := range changes {
 		cb(tag, c.email, c.rate)
 	}
@@ -274,68 +352,92 @@ func (g *Gate) SetNodeLimit(tag string, mbps int) {
 // LoadUsers 全量装载某节点的用户（启动与配置重载时调用）。
 // 重载时保留同 email 用户的活跃 IP 状态，避免配置热重建时在线设备统计骤降/抖动。
 func (g *Gate) LoadUsers(tag string, users []User) {
-	g.mu.Lock()
-	prefix := tag + ">"
-	existing := make(map[string]*userState)
-	for k, st := range g.users {
-		if strings.HasPrefix(k, prefix) {
-			existing[k] = st
-			delete(g.users, k)
-		}
+	ne := g.getOrCreateNode(tag)
+	byShard := make([][]User, numShards)
+	for _, u := range users {
+		idx := shardIndex(tag, u.Email)
+		byShard[idx] = append(byShard[idx], u)
 	}
+
+	var droppedConns int64
+	for i := range g.shards {
+		sh := &g.shards[i]
+		incoming := byShard[i]
+
+		sh.mu.Lock()
+		existing := make(map[userKey]*userState)
+		for k, st := range sh.users {
+			if k.tag == tag {
+				existing[k] = st
+				delete(sh.users, k)
+			}
+		}
+		for _, u := range incoming {
+			k := userKey{tag: tag, email: u.Email}
+			if old, ok := existing[k]; ok && old.uid == u.UID {
+				old.tag = tag
+				old.node = ne
+				old.limit.SpeedLimit = u.SpeedLimit
+				old.limit.DeviceLimit = u.DeviceLimit
+				sh.users[k] = old
+				delete(existing, k)
+			} else {
+				sh.users[k] = newUserState(tag, ne, u)
+			}
+		}
+		for _, stale := range existing {
+			droppedConns += int64(stale.totalConns)
+		}
+		sh.mu.Unlock()
+	}
+	if droppedConns > 0 {
+		addNodeConns(ne, -droppedConns)
+	}
+
+	g.uidMu.Lock()
 	for k := range g.byUID {
-		if strings.HasPrefix(k, prefix) {
+		if k.tag == tag {
 			delete(g.byUID, k)
 		}
 	}
-	totalConns := 0
 	for _, u := range users {
-		k := key(tag, u.Email)
-		if old, ok := existing[k]; ok && old.uid == u.UID {
-			old.tag = tag
-			old.limit.SpeedLimit = u.SpeedLimit
-			old.limit.DeviceLimit = u.DeviceLimit
-			g.users[k] = old
-			totalConns += old.activeConnsLocked()
-		} else {
-			g.users[k] = newUserState(tag, u)
-		}
-		g.byUID[uidKey(tag, u.UID)] = k
+		g.byUID[uidTagKey{tag: tag, uid: u.UID}] = userKey{tag: tag, email: u.Email}
 	}
-	if totalConns > 0 {
-		g.nodeConns[tag] = totalConns
-	} else {
-		delete(g.nodeConns, tag)
-	}
-	g.mu.Unlock()
+	g.uidMu.Unlock()
 }
 
 // RemoveNode 清理已停止节点的全部闸门状态与活跃限速桶（机器模式停掉节点时调用）。
 func (g *Gate) RemoveNode(tag string) {
-	var emails []string
-	g.mu.Lock()
+	g.nodesMu.Lock()
+	ne := g.nodes[tag]
 	delete(g.nodes, tag)
-	delete(g.nodeConns, tag)
-	prefix := tag + ">"
-	for k, st := range g.users {
-		if strings.HasPrefix(k, prefix) {
-			emails = append(emails, st.email)
-			delete(g.users, k)
-		}
+	g.nodesMu.Unlock()
+	if ne != nil {
+		ne.activeConns.Store(0)
 	}
+
+	var emails []string
+	for i := range g.shards {
+		sh := &g.shards[i]
+		sh.mu.Lock()
+		for k, st := range sh.users {
+			if k.tag == tag {
+				emails = append(emails, st.email)
+				delete(sh.users, k)
+			}
+		}
+		sh.mu.Unlock()
+	}
+
+	g.uidMu.Lock()
 	for k := range g.byUID {
-		if strings.HasPrefix(k, prefix) {
+		if k.tag == tag {
 			delete(g.byUID, k)
 		}
 	}
-	for k := range g.seenAt {
-		if strings.HasPrefix(k, prefix) {
-			delete(g.seenAt, k)
-		}
-	}
-	cb := g.onRateChange
-	g.mu.Unlock()
-	if cb != nil {
+	g.uidMu.Unlock()
+
+	if cb := g.onRateChange; cb != nil {
 		for _, email := range emails {
 			cb(tag, email, 0)
 		}
@@ -349,47 +451,72 @@ func (g *Gate) UpdateUser(tag string, added, deleted []User, modified []User) {
 		rate  int64
 	}
 	var changes []change
-
-	g.mu.Lock()
+	ne := g.getOrCreateNode(tag)
 	now := g.opts.Now()
+	cb := g.onRateChange
+
 	for _, u := range deleted {
-		k := key(tag, u.Email)
-		if st, ok := g.users[k]; ok {
-			g.addNodeConnsLocked(tag, -st.activeConnsLocked())
+		k := userKey{tag: tag, email: u.Email}
+		sh := g.shardFor(tag, u.Email)
+		sh.mu.Lock()
+		if st, ok := sh.users[k]; ok {
+			if st.totalConns > 0 {
+				addNodeConns(st.node, -int64(st.totalConns))
+			}
+			delete(sh.users, k)
 		}
-		delete(g.users, k)
-		delete(g.seenAt, k)
-		delete(g.byUID, uidKey(tag, u.UID))
-		if g.onRateChange != nil {
+		sh.mu.Unlock()
+		if cb != nil {
 			changes = append(changes, change{email: u.Email, rate: 0})
 		}
 	}
 	for _, u := range modified {
-		k := key(tag, u.Email)
-		if st, ok := g.users[k]; ok {
+		k := userKey{tag: tag, email: u.Email}
+		sh := g.shardFor(tag, u.Email)
+		sh.mu.Lock()
+		st, ok := sh.users[k]
+		if ok {
+			st.node = ne
 			st.limit.SpeedLimit = u.SpeedLimit
 			st.limit.DeviceLimit = u.DeviceLimit
-			g.byUID[uidKey(tag, u.UID)] = k
-			if g.onRateChange != nil {
-				changes = append(changes, change{email: u.Email, rate: g.effectiveRateLocked(tag, st, now)})
-			}
-			continue
+		} else {
+			st = newUserState(tag, ne, u)
+			sh.users[k] = st
 		}
-		st := newUserState(tag, u)
-		g.users[k] = st
-		g.byUID[uidKey(tag, u.UID)] = k
-		if g.onRateChange != nil {
-			changes = append(changes, change{email: u.Email, rate: g.effectiveRateLocked(tag, st, now)})
+		var rate int64
+		if cb != nil {
+			rate = effectiveRateLocked(st, now)
+		}
+		sh.mu.Unlock()
+		if cb != nil {
+			changes = append(changes, change{email: u.Email, rate: rate})
 		}
 	}
 	for _, u := range added {
-		k := key(tag, u.Email)
-		st := newUserState(tag, u)
-		g.users[k] = st
-		g.byUID[uidKey(tag, u.UID)] = k
+		k := userKey{tag: tag, email: u.Email}
+		sh := g.shardFor(tag, u.Email)
+		sh.mu.Lock()
+		if old, ok := sh.users[k]; ok && old.totalConns > 0 {
+			addNodeConns(old.node, -int64(old.totalConns))
+		}
+		sh.users[k] = newUserState(tag, ne, u)
+		sh.mu.Unlock()
 	}
-	cb := g.onRateChange
-	g.mu.Unlock()
+
+	g.uidMu.Lock()
+	for _, u := range deleted {
+		uk := uidTagKey{tag: tag, uid: u.UID}
+		if cur, ok := g.byUID[uk]; ok && cur.email == u.Email {
+			delete(g.byUID, uk)
+		}
+	}
+	for _, u := range modified {
+		g.byUID[uidTagKey{tag: tag, uid: u.UID}] = userKey{tag: tag, email: u.Email}
+	}
+	for _, u := range added {
+		g.byUID[uidTagKey{tag: tag, uid: u.UID}] = userKey{tag: tag, email: u.Email}
+	}
+	g.uidMu.Unlock()
 
 	for _, c := range changes {
 		cb(tag, c.email, c.rate)
@@ -398,19 +525,19 @@ func (g *Gate) UpdateUser(tag string, added, deleted []User, modified []User) {
 
 // SetDynamicLimit 面板下发的临时限速（到期自动失效）。
 func (g *Gate) SetDynamicLimit(tag, email string, mbps int, expire time.Time) {
-	g.mu.Lock()
+	k := userKey{tag: tag, email: email}
+	sh := g.shardFor(tag, email)
+	sh.mu.Lock()
 	var rate int64
-	var ok bool
-	var st *userState
-	if st, ok = g.users[key(tag, email)]; ok {
+	st, ok := sh.users[k]
+	if ok {
 		st.limit.DynamicLimit = mbps
 		st.limit.ExpireAt = expire.Unix()
-		rate = g.effectiveRateLocked(tag, st, g.opts.Now())
+		rate = effectiveRateLocked(st, g.opts.Now())
 	}
-	cb := g.onRateChange
-	g.mu.Unlock()
-	if ok && cb != nil {
-		cb(tag, email, rate)
+	sh.mu.Unlock()
+	if ok && g.onRateChange != nil {
+		g.onRateChange(tag, email, rate)
 	}
 }
 
@@ -420,74 +547,90 @@ func (g *Gate) SyncRemoteDevices(tag string, byUser map[int][]string) {
 	if len(byUser) == 0 {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	now := g.opts.Now()
-
+	type item struct {
+		key    userKey
+		rawIPs []string
+	}
+	items := make([]item, 0, len(byUser))
+	g.uidMu.RLock()
 	for uid, rawIPs := range byUser {
-		uk, ok := g.byUID[uidKey(tag, uid)]
-		if !ok {
-			continue
+		if uk, ok := g.byUID[uidTagKey{tag: tag, uid: uid}]; ok {
+			items = append(items, item{key: uk, rawIPs: rawIPs})
 		}
-		st, ok := g.users[uk]
-		if !ok {
-			continue
+	}
+	g.uidMu.RUnlock()
+	if len(items) == 0 {
+		return
+	}
+
+	now := g.opts.Now()
+	for _, it := range items {
+		sh := g.shardFor(it.key.tag, it.key.email)
+		sh.mu.Lock()
+		st, ok := sh.users[it.key]
+		if ok {
+			next := make(map[string]time.Time, len(it.rawIPs))
+			for _, raw := range it.rawIPs {
+				ip := NormalizeIP(raw, g.opts.IPv6PrefixLen)
+				if ip == "" {
+					continue
+				}
+				if _, local := st.ips[ip]; local {
+					continue
+				}
+				if ts, cleared := st.cleared[ip]; cleared && now.Sub(ts) < 20*time.Second {
+					continue
+				}
+				next[ip] = now
+			}
+			st.remote = next
 		}
-		next := make(map[string]time.Time, len(rawIPs))
-		for _, raw := range rawIPs {
-			ip := NormalizeIP(raw, g.opts.IPv6PrefixLen)
-			if ip == "" {
-				continue
-			}
-			if _, local := st.ips[ip]; local {
-				continue
-			}
-			if ts, cleared := st.cleared[ip]; cleared && now.Sub(ts) < 20*time.Second {
-				continue
-			}
-			next[ip] = now
-		}
-		st.remote = next
+		sh.mu.Unlock()
 	}
 }
 
 // Admit 是数据面热路径：做 IP 规范化、节点总并发/单用户并发连接数限流、活跃连接/宽限期设备数判定与空闲旧 IP LRU 驱逐。
 func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	ip := NormalizeIP(rawIP, g.opts.IPv6PrefixLen)
+	k := userKey{tag: tag, email: email}
+	sh := g.shardFor(tag, email)
 
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	k := key(tag, email)
-	st, ok := g.users[k]
+	sh.mu.Lock()
+	st, ok := sh.users[k]
 	if !ok {
+		sh.mu.Unlock()
 		return g.rejectHeld(ErrUnknownUser)
 	}
-	now := g.opts.Now()
-	g.seenAt[k] = now
 
-	if g.maxConnsPerNode > 0 && g.nodeConns[tag] >= g.maxConnsPerNode {
+	if maxNode := g.maxConnsPerNode.Load(); maxNode > 0 && st.node != nil && st.node.activeConns.Load() >= maxNode {
+		sh.mu.Unlock()
 		return g.rejectHeld(ErrNodeConnLimit)
 	}
 
-	if g.maxConnsPerUser > 0 && st.activeConnsLocked() >= g.maxConnsPerUser {
+	now := g.opts.Now()
+
+	if maxUser := int(g.maxConnsPerUser.Load()); maxUser > 0 && st.totalConns >= maxUser {
 		g.pruneUserLocked(st, now)
-		if st.activeConnsLocked() >= g.maxConnsPerUser {
+		if st.totalConns >= maxUser {
+			sh.mu.Unlock()
 			return g.rejectHeld(ErrConnLimit)
 		}
 	}
 
 	if ip == "" {
+		sh.mu.Unlock()
 		return nil
 	}
 
 	dl := st.limit.DeviceLimit
 	if dl <= 0 {
 		g.touchIPLocked(st, ip, now)
+		sh.mu.Unlock()
 		return nil
 	}
 	if _, known := st.ips[ip]; known {
 		g.touchIPLocked(st, ip, now)
+		sh.mu.Unlock()
 		return nil
 	}
 
@@ -497,6 +640,7 @@ func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 	if _, fromRemote := st.remote[ip]; fromRemote {
 		delete(st.remote, ip)
 		g.touchIPLocked(st, ip, now)
+		sh.mu.Unlock()
 		return nil
 	}
 
@@ -509,10 +653,12 @@ func (g *Gate) Admit(_ context.Context, tag, email, rawIP string) error {
 		}
 	}
 	if live >= dl {
+		sh.mu.Unlock()
 		return g.rejectHeld(ErrDeviceLimit)
 	}
 
 	g.touchIPLocked(st, ip, now)
+	sh.mu.Unlock()
 	return nil
 }
 
@@ -523,17 +669,23 @@ func (g *Gate) TrackConn(tag, email, rawIP string) {
 	if ip == "" {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	k := userKey{tag: tag, email: email}
+	sh := g.shardFor(tag, email)
 
-	st, ok := g.users[key(tag, email)]
+	sh.mu.Lock()
+	st, ok := sh.users[k]
 	if !ok {
+		sh.mu.Unlock()
 		return
 	}
 	now := g.opts.Now()
 	is := g.touchIPLocked(st, ip, now)
 	is.activeConns++
-	g.addNodeConnsLocked(tag, 1)
+	st.totalConns++
+	ne := st.node
+	sh.mu.Unlock()
+
+	addNodeConns(ne, 1)
 }
 
 // Release 在连接关闭（EOF/错误）时递减该 IP 与所属节点的活跃连接数；归零后进入短宽限期 IdleGrace。
@@ -542,45 +694,60 @@ func (g *Gate) Release(tag, email, rawIP string) {
 	if ip == "" {
 		return
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
+	k := userKey{tag: tag, email: email}
+	sh := g.shardFor(tag, email)
 
-	st, ok := g.users[key(tag, email)]
+	sh.mu.Lock()
+	st, ok := sh.users[k]
 	if !ok {
+		sh.mu.Unlock()
 		return
 	}
 	is, ok := st.ips[ip]
 	if !ok {
+		sh.mu.Unlock()
 		return
 	}
 	now := g.opts.Now()
+	var decNode *nodeEntry
 	if is.activeConns > 0 {
 		is.activeConns--
-		g.addNodeConnsLocked(tag, -1)
+		if st.totalConns > 0 {
+			st.totalConns--
+		}
+		decNode = st.node
 	}
 	is.lastSeen = now
 	if is.activeConns == 0 {
 		is.lastClosed = now
+	}
+	sh.mu.Unlock()
+
+	if decNode != nil {
+		addNodeConns(decNode, -1)
 	}
 }
 
 // Rate 返回用户在该节点的有效限速（字节/秒）；0 表示不限。
 // 取节点级与用户级（含动态）中的非零最小值，与 v2node determineSpeedLimit 语义一致。
 func (g *Gate) Rate(tag, email string) int64 {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	st, ok := g.users[key(tag, email)]
+	k := userKey{tag: tag, email: email}
+	sh := g.shardFor(tag, email)
+	sh.mu.Lock()
+	st, ok := sh.users[k]
 	if !ok {
+		sh.mu.Unlock()
 		return 0
 	}
-	return g.effectiveRateLocked(tag, st, g.opts.Now())
+	rate := effectiveRateLocked(st, g.opts.Now())
+	sh.mu.Unlock()
+	return rate
 }
 
-func (g *Gate) effectiveRateLocked(tag string, st *userState, now time.Time) int64 {
+func effectiveRateLocked(st *userState, now time.Time) int64 {
 	mbps := 0
-	if nl, ok := g.nodes[tag]; ok {
-		mbps = nl.speedLimit
+	if st.node != nil {
+		mbps = int(st.node.speedLimit.Load())
 	}
 	ul := st.limit.SpeedLimit
 	if st.limit.ExpireAt != 0 && now.Unix() > st.limit.ExpireAt {
@@ -599,20 +766,23 @@ func (g *Gate) effectiveRateLocked(tag string, st *userState, now time.Time) int
 }
 
 // Online 导出在线设备快照（供 alive 上报），同时清理已过宽限期的离线 IP。
+// 逐分片加锁扫描，避免全表扫描阻塞其他分片的数据面热路径。
 func (g *Gate) Online(tag string) []Online {
-	g.mu.Lock()
-	defer g.mu.Unlock()
 	now := g.opts.Now()
-	prefix := tag + ">"
 	out := make([]Online, 0, 64)
-	for k, st := range g.users {
-		if !strings.HasPrefix(k, prefix) {
-			continue
+	for i := range g.shards {
+		sh := &g.shards[i]
+		sh.mu.Lock()
+		for k, st := range sh.users {
+			if k.tag != tag {
+				continue
+			}
+			g.pruneUserLocked(st, now)
+			for ip := range st.ips {
+				out = append(out, Online{UID: st.uid, IP: ip})
+			}
 		}
-		g.pruneUserLocked(st, now)
-		for ip := range st.ips {
-			out = append(out, Online{UID: st.uid, IP: ip})
-		}
+		sh.mu.Unlock()
 	}
 	return out
 }
@@ -632,7 +802,11 @@ func (g *Gate) pruneUserLocked(st *userState, now time.Time) {
 	for ip, is := range st.ips {
 		if is.activeConns > 0 {
 			if now.Sub(is.lastSeen) > g.opts.ActiveMaxStale {
-				g.addNodeConnsLocked(st.tag, -is.activeConns)
+				st.totalConns -= is.activeConns
+				if st.totalConns < 0 {
+					st.totalConns = 0
+				}
+				addNodeConns(st.node, -int64(is.activeConns))
 				delete(st.ips, ip)
 				st.cleared[ip] = now
 			}
@@ -686,11 +860,12 @@ func (g *Gate) evictOldestIdleLocked(st *userState, now time.Time) bool {
 	return true
 }
 
-func newUserState(tag string, u User) *userState {
+func newUserState(tag string, ne *nodeEntry, u User) *userState {
 	return &userState{
 		tag:   tag,
 		uid:   u.UID,
 		email: u.Email,
+		node:  ne,
 		limit: Limits{
 			UID:         u.UID,
 			SpeedLimit:  u.SpeedLimit,
@@ -712,13 +887,6 @@ type User struct {
 	Email       string
 	SpeedLimit  int
 	DeviceLimit int
-}
-
-func key(tag, email string) string { return tag + ">" + email }
-
-func uidKey(tag string, uid int) string {
-	// 简单且无分配开销的整数转串拼接
-	return tag + ">" + itoa(uid)
 }
 
 func itoa(n int) string {
@@ -771,16 +939,14 @@ func (g *Gate) sweeper() {
 		case <-t.C:
 		}
 
-		g.mu.Lock()
 		now := g.opts.Now()
-		for k, ts := range g.seenAt {
-			if now.Sub(ts) > 10*time.Minute {
-				delete(g.seenAt, k)
+		for i := range g.shards {
+			sh := &g.shards[i]
+			sh.mu.Lock()
+			for _, st := range sh.users {
+				g.pruneUserLocked(st, now)
 			}
+			sh.mu.Unlock()
 		}
-		for _, st := range g.users {
-			g.pruneUserLocked(st, now)
-		}
-		g.mu.Unlock()
 	}
 }

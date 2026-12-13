@@ -4,9 +4,13 @@ services:
     container_name: velum
     restart: unless-stopped
     network_mode: host
-    # 最小内核能力与内存保护：仅保留绑定 443 低位端口所需权限
-    security_opt:
-      - no-new-privileges:true
+    # 镜像默认以非特权用户 UID/GID 10001 运行，并仅为二进制授予 cap_net_bind_service=+ep。
+    # 最小内核能力：清空全部 capability 仅保留 NET_BIND_SERVICE 以绑定 443/80 端口。
+    # 注：在 network_mode: host 下若开启 no-new-privileges:true，Linux 内核会屏蔽非 root 进程的
+    # setcap 文件能力导致无法绑定 <1024 端口；若改用 bridge ports 映射或监听 >=1024 端口，
+    # 可取消下方 security_opt 注释进一步收紧。
+    # security_opt:
+    #   - no-new-privileges:true
     cap_drop:
       - ALL
     cap_add:
@@ -23,7 +27,10 @@ services:
     environment:
       GODEBUG: multipathtcp=0
     volumes:
-      - ./logs:/var/log/velum
+      # 命名卷会自动继承镜像内 10001:10001 目录属主，免手工 chown；
+      # 若改为宿主机目录挂载（如 ./logs:/var/log/velum），请先执行 chown -R 10001:10001 ./logs
+      - velum_logs:/var/log/velum
+      - velum_data:/var/lib/velum
       # 方式 2（可选）：若习惯手写完整 YAML 配置，取消下面注释挂载本地 config.yaml
       # - ./config.yaml:/etc/velum/config.yaml:ro
     healthcheck:
@@ -32,3 +39,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  velum_logs:
+  velum_data:
